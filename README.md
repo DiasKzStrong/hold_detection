@@ -16,6 +16,7 @@ Upload a photo or video, poll analysis status, and download the scene and 3D wal
 See the [HTTP API setup and contract](docs/demo-api.md).
 For a mobile app or coding agent, start with the [OpenAPI specification](docs/openapi.json)
 and [client integration guide](docs/mobile-integration.md).
+See the [live laptop demo](docs/laptop-demo.md) for Linux and WSL2 GPU setup.
 
 ## Comparison experiment
 
