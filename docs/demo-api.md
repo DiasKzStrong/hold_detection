@@ -1,5 +1,15 @@
 # Mobile demo HTTP API
 
+Use the [OpenAPI 3.1 specification](openapi.json) for client generation and the
+[mobile integration guide](mobile-integration.md) to connect the app. The live
+server exposes Swagger UI at `/docs` and the contract at `/openapi.json`.
+
+Regenerate the checked-in contract from the project root after changing the API.
+
+```bash
+uv run --locked --extra dev --python 3.12 python scripts/export_openapi.py
+```
+
 The API accepts one new capture per request. An analysis job is a capture
 submitted for processing with its own status, ID and result. One worker runs
 the existing wall pipeline on the GPU. The API stores inputs, results and
@@ -46,19 +56,84 @@ returns HTTP 429.
 1. A successful upload returns HTTP 202 with `id`, `mode`, `status` and `status_url`.
 2. Poll `status_url` with GET. States are `queued`, `running`, `succeeded` and `failed`.
 3. A successful poll includes the exported `scene` object, `image` dimensions
-   for 2D and `glb_url` for 3D. Resolve relative URLs against the API base URL.
+   and `image_url` for 2D, or `glb_url` for 3D. Resolve relative URLs against the API base URL.
 4. A failed job includes an `error`. Look up `<job-id>/worker.log` on the
    server for details. The server marks interrupted jobs as failed after restart.
    Resubmit the capture to try again. Completed results persist on disk.
 
-In 2D, display the same EXIF-oriented photo you uploaded. If the user crops it
-on the phone, upload and display that crop. Draw markers with normalized
-`holds[].position` and rectangles with the pixel `observations[].bbox_xyxy`
-scaled from the returned `image.width` and `image.height` to the displayed image.
-Apply the displayed image's offset within its view when the view adds padding.
-The server response includes the scene JSON and image dimensions.
+In 2D, download and display the prepared JPEG at `image_url` with the same
+authorization header. It uses the exact orientation and size underlying the
+detections. For older completed jobs without an `image_url`, use the original
+EXIF-oriented upload. Draw markers with normalized `holds[].position` and
+rectangles with pixel `observations[].bbox_xyxy` scaled from the returned
+`image.width` and `image.height` to the displayed image. Include the image's
+offset if the preview adds padding.
 
 In 3D, download `glb_url` to the phone with the same authorization header and
 load the local file in the 3D viewer. Place markers at the non-null values in
 `holds[].position_glb`. The GLB and positions use the same axes. Check `units`
 before displaying distances. Uncalibrated runs use arbitrary units.
+
+## Prepare input for the route planner
+
+After the analysis succeeds, the app or the route grouping component can select
+candidate holds and supply start and finish IDs. Post this JSON with the same
+Bearer token to `POST /api/v1/analyses/{job_id}/planner-input`.
+
+```json
+{
+  "hold_ids": ["hold_a", "hold_b", "hold_c"],
+  "start_hold_ids": ["hold_a"],
+  "top_hold_id": "hold_c"
+}
+```
+
+The `scene` field in the response keeps the versioned scene format and contains
+the selected holds, their observations and the start/finish flags. It preserves
+measured positions, types, colors and units. Pass that scene to the route
+planner. The API keeps the original analysis, and the route planner supplies
+the ordered route. Render that route by matching returned hold IDs against the
+original scene. Unknown IDs, overlapping start/finish roles, and holds without
+usable positions return HTTP 422. A job that has yet to succeed returns HTTP 409.
+
+A 2D scene uses relative image coordinates with positive Y down. A 3D scene can
+use arbitrary units and have an unresolved up axis. Any planner that requires
+metric, Y-up geometry must check `units` and `up_axis` before using the scene.
+
+## Develop the app without a GPU
+
+Use an explicit replay server for app integration. Save a schema 5.0
+`scene.json` from a compatible Colab run in each mode you want to test.
+
+```text
+replay/
+├── 2d/
+│   ├── scene.json
+│   └── image.jpg
+└── 3d/
+    ├── scene.json
+    └── wall.glb
+```
+
+For `2d/image.jpg`, copy the prepared JPEG referenced by
+`capture/capture.json` under the Colab run's `capture/` directory. For
+`3d/wall.glb`, copy the GLB from the same export as the 3D scene. You may
+supply one mode or both. Keep the fixture files in place while running the API.
+
+From the project root, in the project's Python environment:
+
+```bash
+python -m pip install -r scripts/requirements-api.txt
+export DEMO_API_REPLAY_ROOT=/path/to/replay
+export DEMO_API_ROOT=runs/api-replay
+export DEMO_API_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+python -m uvicorn hold_detection.api:create_app --factory --host 127.0.0.1 --port 8000
+```
+
+`GET /healthz` reports the process status, configured modes and
+`result_source`. Successful analysis results carry `result_source: "replay"`
+or `"inference"`. The upload, polling and authenticated GLB download endpoints
+are the same. In replay mode, submit the exact prepared JPEG bytes for 2D so the
+overlay matches the image. A 3D video upload returns the configured 3D fixture.
+Replay results should be labeled as saved results in the app. For analysis of
+new media, unset `DEMO_API_REPLAY_ROOT` and start the GPU server as described above.

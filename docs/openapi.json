@@ -1,0 +1,1406 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "DeMoSearch Wall Analysis API",
+    "description": "Submit a wall photo or video, poll the job, and download the prepared JPEG or reconstructed GLB. The result includes a versioned scene with holds, observations and measured colors. The planner-input operation prepares a selected scene for an external route planner.",
+    "version": "1.0.0"
+  },
+  "paths": {
+    "/healthz": {
+      "get": {
+        "tags": [
+          "Service"
+        ],
+        "summary": "Check service health",
+        "description": "Reports configured modes and replay/inference mode. This route is public.",
+        "operationId": "getHealth",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/analyses": {
+      "post": {
+        "tags": [
+          "Analysis"
+        ],
+        "summary": "Submit a wall capture",
+        "description": "Send multipart form data with one file and mode. Poll the returned status_url.",
+        "operationId": "submitAnalysis",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_submitAnalysis"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcceptedJob"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Empty upload.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            }
+          },
+          "411": {
+            "description": "A multipart Content-Length header is required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Upload exceeds the server limit, which defaults to 200 MiB.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The file extension is unsupported for this analysis mode.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The worker queue is full.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds before retrying.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "This replay server has no saved result for the requested mode.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "DemoBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/analyses/{job_id}": {
+      "get": {
+        "tags": [
+          "Analysis"
+        ],
+        "summary": "Get analysis status or result",
+        "description": "Poll about once per second. Stop on succeeded or failed.",
+        "operationId": "getAnalysis",
+        "security": [
+          {
+            "DemoBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/PendingJob"
+                    },
+                    {
+                      "$ref": "#/components/schemas/FailedJob"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CompletedJob"
+                    }
+                  ],
+                  "discriminator": {
+                    "propertyName": "status",
+                    "mapping": {
+                      "queued": "#/components/schemas/PendingJob",
+                      "running": "#/components/schemas/PendingJob",
+                      "failed": "#/components/schemas/FailedJob",
+                      "succeeded": "#/components/schemas/CompletedJob"
+                    }
+                  },
+                  "title": "Response Getanalysis"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown job ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/analyses/{job_id}/image.jpg": {
+      "get": {
+        "tags": [
+          "Artifacts"
+        ],
+        "summary": "Download the prepared 2D photo",
+        "description": "Use this exact image with scene coordinates and the returned image dimensions.",
+        "operationId": "downloadPreparedImage",
+        "security": [
+          {
+            "DemoBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Prepared JPEG.",
+            "content": {
+              "image/jpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown analysis or requested artifact unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/analyses/{job_id}/planner-input": {
+      "post": {
+        "tags": [
+          "Planner"
+        ],
+        "summary": "Prepare a scene for the route planner",
+        "description": "Select candidates, starts and finish. The returned scene is input to the external planner.",
+        "operationId": "preparePlannerInput",
+        "security": [
+          {
+            "DemoBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RouteSelection"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlannerInput"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown job ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The job has not completed successfully.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request or hold selection.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/analyses/{job_id}/wall.glb": {
+      "get": {
+        "tags": [
+          "Artifacts"
+        ],
+        "summary": "Download the reconstructed 3D wall",
+        "description": "Place hold markers at scene.holds[].position_glb in this asset's coordinates.",
+        "operationId": "downloadWall",
+        "security": [
+          {
+            "DemoBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Binary glTF wall.",
+            "content": {
+              "model/gltf-binary": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown analysis or requested artifact unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "APIError": {
+        "properties": {
+          "detail": {
+            "type": "string",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "required": [
+          "detail"
+        ],
+        "title": "APIError"
+      },
+      "AcceptedJob": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "2d",
+              "3d"
+            ],
+            "title": "Mode"
+          },
+          "status": {
+            "type": "string",
+            "const": "queued",
+            "title": "Status"
+          },
+          "status_url": {
+            "type": "string",
+            "title": "Status Url",
+            "description": "Relative URL to poll, using the same bearer token."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "mode",
+          "status",
+          "status_url"
+        ],
+        "title": "AcceptedJob",
+        "examples": [
+          {
+            "id": "d1875724-7548-4a24-814a-7a5e82f3def3",
+            "mode": "3d",
+            "status": "queued",
+            "status_url": "/api/v1/analyses/d1875724-7548-4a24-814a-7a5e82f3def3"
+          }
+        ]
+      },
+      "Body_submitAnalysis": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "2d",
+              "3d"
+            ],
+            "title": "Mode",
+            "description": "2d for a still photo, or 3d for a video."
+          },
+          "file": {
+            "type": "string",
+            "contentMediaType": "application/octet-stream",
+            "title": "File",
+            "description": "Original filename with extension, such as wall.jpg or wall.mp4."
+          }
+        },
+        "type": "object",
+        "required": [
+          "mode",
+          "file"
+        ],
+        "title": "Body_submitAnalysis"
+      },
+      "CompletedJob": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "2d",
+              "3d"
+            ],
+            "title": "Mode"
+          },
+          "status": {
+            "type": "string",
+            "const": "succeeded",
+            "title": "Status"
+          },
+          "scene": {
+            "$ref": "#/components/schemas/Scene"
+          },
+          "image": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ImageSize"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Dimensions of the prepared JPEG in 2D."
+          },
+          "image_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Image Url",
+            "description": "Authenticated relative JPEG URL in 2D."
+          },
+          "glb_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Glb Url",
+            "description": "Authenticated relative GLB URL in 3D."
+          },
+          "result_source": {
+            "type": "string",
+            "enum": [
+              "inference",
+              "replay"
+            ],
+            "title": "Result Source",
+            "description": "Replay returns saved data for integration tests.",
+            "default": "inference"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "mode",
+          "status",
+          "scene"
+        ],
+        "title": "CompletedJob"
+      },
+      "FailedJob": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "2d",
+              "3d"
+            ],
+            "title": "Mode"
+          },
+          "status": {
+            "type": "string",
+            "const": "failed",
+            "title": "Status"
+          },
+          "error": {
+            "type": "string",
+            "title": "Error",
+            "description": "User-facing error. Include the job ID in support reports."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "mode",
+          "status",
+          "error"
+        ],
+        "title": "FailedJob"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "Health": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "ok",
+            "title": "Status"
+          },
+          "result_source": {
+            "type": "string",
+            "enum": [
+              "inference",
+              "replay"
+            ],
+            "title": "Result Source"
+          },
+          "modes": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "2d",
+                "3d"
+              ]
+            },
+            "type": "array",
+            "title": "Modes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "result_source",
+          "modes"
+        ],
+        "title": "Health"
+      },
+      "Hold": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id",
+            "description": "Stable within this scene. Use it to link markers, route selections and planner output."
+          },
+          "position": {
+            "anyOf": [
+              {
+                "prefixItems": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ],
+                "type": "array",
+                "maxItems": 2,
+                "minItems": 2
+              },
+              {
+                "prefixItems": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ],
+                "type": "array",
+                "maxItems": 3,
+                "minItems": 3
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Position",
+            "description": "Normalized XY in the prepared 2D image, or XYZ in the companion GLB. Null if unmapped."
+          },
+          "position_glb": {
+            "anyOf": [
+              {
+                "prefixItems": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ],
+                "type": "array",
+                "maxItems": 3,
+                "minItems": 3
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Position Glb",
+            "description": "Marker location in GLB coordinates."
+          },
+          "hold_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hold Type",
+            "description": "Inferred grip type, or unknown when uncertain."
+          },
+          "height_m": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Height M",
+            "description": "Metric height from the bottom of the captured section."
+          },
+          "hold_type_confidence": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hold Type Confidence"
+          },
+          "height_from_wall_bottom": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Height From Wall Bottom",
+            "description": "Height relative to the captured section, in scene units."
+          },
+          "wall_angle_deg": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wall Angle Deg"
+          },
+          "wall_normal": {
+            "anyOf": [
+              {
+                "prefixItems": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ],
+                "type": "array",
+                "maxItems": 3,
+                "minItems": 3
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wall Normal"
+          },
+          "footprint_m": {
+            "anyOf": [
+              {
+                "prefixItems": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ],
+                "type": "array",
+                "maxItems": 2,
+                "minItems": 2
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Footprint M"
+          },
+          "protrusion_m": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Protrusion M"
+          },
+          "geometry_status": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "multi_view",
+                  "single_view",
+                  "unmapped"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Geometry Status"
+          },
+          "mean_color": {
+            "anyOf": [
+              {
+                "prefixItems": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "integer"
+                  }
+                ],
+                "type": "array",
+                "maxItems": 3,
+                "minItems": 3
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mean Color",
+            "description": "Measured RGB, channels 0–255."
+          },
+          "observation_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Observation Ids"
+          },
+          "is_start": {
+            "type": "boolean",
+            "title": "Is Start",
+            "default": false
+          },
+          "is_top": {
+            "type": "boolean",
+            "title": "Is Top",
+            "default": false
+          },
+          "is_finish": {
+            "type": "boolean",
+            "title": "Is Finish",
+            "default": false
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "title": "Hold"
+      },
+      "ImageSize": {
+        "properties": {
+          "width": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Width"
+          },
+          "height": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Height"
+          }
+        },
+        "type": "object",
+        "required": [
+          "width",
+          "height"
+        ],
+        "title": "ImageSize"
+      },
+      "Observation": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "frame_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Frame Id"
+          },
+          "bbox_xyxy": {
+            "anyOf": [
+              {
+                "prefixItems": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ],
+                "type": "array",
+                "maxItems": 4,
+                "minItems": 4
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bbox Xyxy",
+            "description": "Left, top, right, bottom in source-frame pixels. In 2D, use the prepared JPEG."
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "title": "Observation"
+      },
+      "PendingJob": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "2d",
+              "3d"
+            ],
+            "title": "Mode"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running"
+            ],
+            "title": "Status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "mode",
+          "status"
+        ],
+        "title": "PendingJob"
+      },
+      "PlannerInput": {
+        "properties": {
+          "scene": {
+            "$ref": "#/components/schemas/Scene"
+          },
+          "result_source": {
+            "type": "string",
+            "enum": [
+              "inference",
+              "replay"
+            ],
+            "title": "Result Source"
+          }
+        },
+        "type": "object",
+        "required": [
+          "scene",
+          "result_source"
+        ],
+        "title": "PlannerInput"
+      },
+      "RouteSelection": {
+        "properties": {
+          "hold_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "minItems": 2,
+            "title": "Hold Ids",
+            "description": "Unique candidate holds from this analysis."
+          },
+          "start_hold_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Start Hold Ids",
+            "description": "One or more start IDs from the selection."
+          },
+          "top_hold_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Top Hold Id",
+            "description": "Finish ID, included in the selection and distinct from any start."
+          }
+        },
+        "type": "object",
+        "required": [
+          "hold_ids",
+          "start_hold_ids",
+          "top_hold_id"
+        ],
+        "title": "RouteSelection",
+        "examples": [
+          {
+            "hold_ids": [
+              "hold_a",
+              "hold_b",
+              "hold_c"
+            ],
+            "start_hold_ids": [
+              "hold_a"
+            ],
+            "top_hold_id": "hold_c"
+          }
+        ]
+      },
+      "Scene": {
+        "properties": {
+          "schema_version": {
+            "type": "string",
+            "const": "5.0",
+            "title": "Schema Version"
+          },
+          "analysis_mode": {
+            "type": "string",
+            "enum": [
+              "2d",
+              "3d"
+            ],
+            "title": "Analysis Mode"
+          },
+          "units": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "normalized_image",
+                  "arbitrary",
+                  "meters"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Units",
+            "description": "Coordinate units. 2D uses positive Y down. Uncalibrated 3D uses arbitrary units."
+          },
+          "up_axis": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "y"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Up Axis",
+            "description": "Y-up when 3D orientation was resolved."
+          },
+          "wall": {
+            "$ref": "#/components/schemas/Wall"
+          },
+          "holds": {
+            "items": {
+              "$ref": "#/components/schemas/Hold"
+            },
+            "type": "array",
+            "title": "Holds"
+          },
+          "observations": {
+            "items": {
+              "$ref": "#/components/schemas/Observation"
+            },
+            "type": "array",
+            "title": "Observations"
+          },
+          "start_hold_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Start Hold Ids"
+          },
+          "top_hold_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Top Hold Id"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "schema_version",
+          "analysis_mode",
+          "wall",
+          "holds"
+        ],
+        "title": "Scene"
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      },
+      "ValidationErrorResponse": {
+        "properties": {
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ValidationIssue"
+                },
+                "type": "array"
+              }
+            ],
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "required": [
+          "detail"
+        ],
+        "title": "ValidationErrorResponse"
+      },
+      "ValidationIssue": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Loc"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Msg"
+          },
+          "type": {
+            "type": "string",
+            "title": "Type"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationIssue"
+      },
+      "Wall": {
+        "properties": {
+          "glb_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Glb Path",
+            "description": "Relative authenticated GLB URL for 3D."
+          },
+          "glb_up_axis": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "y"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Glb Up Axis",
+            "description": "Null when upright orientation is unresolved."
+          },
+          "scale_m_per_unit": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scale M Per Unit"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "title": "Wall"
+      }
+    },
+    "securitySchemes": {
+      "DemoBearer": {
+        "type": "http",
+        "description": "Token issued by the demo API operator.",
+        "scheme": "bearer"
+      }
+    }
+  },
+  "tags": [
+    {
+      "name": "Service",
+      "description": "Process health and configured analysis modes."
+    },
+    {
+      "name": "Analysis",
+      "description": "Upload media and monitor wall analysis."
+    },
+    {
+      "name": "Artifacts",
+      "description": "Download the image or mesh paired with the scene."
+    },
+    {
+      "name": "Planner",
+      "description": "Prepare selected holds and endpoints for route planning."
+    }
+  ]
+}

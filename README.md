@@ -14,6 +14,8 @@ See [the module map, CLI, and SLURM instructions](docs/wall-pipeline.md).
 
 Upload a photo or video, poll analysis status, and download the scene and 3D wall.
 See the [HTTP API setup and contract](docs/demo-api.md).
+For a mobile app or coding agent, start with the [OpenAPI specification](docs/openapi.json)
+and [client integration guide](docs/mobile-integration.md).
 
 ## Comparison experiment
 

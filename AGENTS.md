@@ -1,3 +1,9 @@
+## API clients
+
+For a mobile client or generated SDK, read [the integration guide](docs/mobile-integration.md)
+and use [the OpenAPI contract](docs/openapi.json). Regenerate the contract after
+editing public API types or routes.
+
 # Project language
 
 Keep all maintained project content in English: source comments, docstrings,
