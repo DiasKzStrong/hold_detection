@@ -11,3 +11,5 @@ runs/
 .cache/
 build/
 dist/
+
+.env

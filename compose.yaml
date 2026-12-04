@@ -1,0 +1,22 @@
+services:
+  api:
+    build: .
+    platform: linux/amd64
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    shm_size: 2gb
+    ports:
+      - "${DEMO_BIND_ADDRESS:-127.0.0.1}:${DEMO_API_PORT:-8000}:8000"
+    environment:
+      DEMO_API_TOKEN: "${DEMO_API_TOKEN:?Set DEMO_API_TOKEN in .env}"
+    volumes:
+      - ./models:/models:ro
+      - demo-runs:/runs
+
+volumes:
+  demo-runs:

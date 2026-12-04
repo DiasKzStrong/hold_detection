@@ -87,11 +87,11 @@ def _download_micromamba(binary: Path):
     temporary.replace(binary)
 
 
-def prepare_colmap(work: Path, project: Path) -> Path:
+def prepare_colmap(work: Path, project: Path, *, verify_gpu=True) -> Path:
     """Install and verify the pinned headless CUDA COLMAP CLI in a private prefix."""
     if platform.system() != "Linux" or platform.machine() != "x86_64":
         raise RuntimeError("The notebook COLMAP installer requires Linux x86-64. Set COLMAP to your executable.")
-    if not _gpu_present():
+    if verify_gpu and not _gpu_present():
         raise RuntimeError("Select an NVIDIA GPU runtime in Colab before running 3D reconstruction")
     work, project = Path(work).resolve(), Path(project).resolve()
     prefix = work / "colmap-cuda126"
@@ -100,6 +100,9 @@ def prepare_colmap(work: Path, project: Path) -> Path:
     cache = work / "colmap-cache"
     env = {"MAMBA_ROOT_PREFIX": str(cache), "CONDA_PKGS_DIRS": str(cache / "pkgs"),
            "MAMBA_EXTRACT_THREADS": "2", "QT_QPA_PLATFORM": "offscreen"}
+    if not verify_gpu:
+        # Docker builds have no driver. Select CUDA libraries for the image's target runtime.
+        env["CONDA_OVERRIDE_CUDA"] = "12.6"
     if not executable.is_file() or not history.is_file() or not history.stat().st_size:
         micromamba = work / "bootstrap-tools/micromamba-2.3.3"
         if not micromamba.is_file():
@@ -109,6 +112,8 @@ def prepare_colmap(work: Path, project: Path) -> Path:
         run_logged([micromamba, "--no-rc", operation, "-y", "--prefix", prefix,
                     "--channel", "conda-forge", "--override-channels", COLMAP_PACKAGE, "cuda-version=12.6"],
                    project, work / "logs/install_colmap.log", extra_env=env)
+    if not verify_gpu:
+        return executable
     probe = work / "logs/colmap_doctor.log"
     run_logged([executable, "-h"], project, probe, extra_env=env)
     help_text = probe.read_text(errors="replace")
@@ -117,7 +122,7 @@ def prepare_colmap(work: Path, project: Path) -> Path:
     return executable
 
 
-def prepare_runtime(work: Path, project: Path, sam3=False, accelerator="auto", training=False):
+def prepare_runtime(work: Path, project: Path, sam3=False, accelerator="auto", training=False, *, verify_cuda=True):
     """Use Python 3.12 and private wheels even when Colab runs Python 3.13.
 
     Never import or repair the kernel's torch, and never inherit its site packages.
@@ -166,7 +171,7 @@ def prepare_runtime(work: Path, project: Path, sam3=False, accelerator="auto", t
                     f"git+https://github.com/facebookresearch/sam3.git@{SAM3_REVISION}"],
                    project, work / "logs/install_sam.log", extra_env=tool_env)
     info = runtime_info(python, project)
-    if cuda and not info["cuda_available"]:
+    if cuda and verify_cuda and not info["cuda_available"]:
         raise RuntimeError("CUDA wheels installed but CUDA is unavailable. Select a Colab GPU runtime "
                            "and check the NVIDIA driver; the notebook kernel's torch was not modified.")
     return python

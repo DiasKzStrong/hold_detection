@@ -1,0 +1,9 @@
+*
+!src/
+!src/**
+**/__pycache__/
+**/*.pyc
+!scripts/
+!scripts/requirements-api.txt
+!scripts/docker_start.py
+!Dockerfile

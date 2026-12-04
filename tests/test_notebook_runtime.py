@@ -74,6 +74,16 @@ def test_reject_inheriting_venv_without_overwriting_it(tmp_path, monkeypatch):
     assert config.read_text() == "include-system-site-packages = true\n"
 
 
+def test_docker_build_installs_cuda_runtime_without_driver(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(runtime, "_uv", lambda *_: Path("/tools/uv"))
+    monkeypatch.setattr(runtime, "run_logged", fake_installer(calls))
+    monkeypatch.setattr(runtime, "runtime_info", lambda *_: {"cuda_available": False})
+    python = runtime.prepare_runtime(tmp_path, tmp_path, accelerator="cuda", verify_cuda=False)
+    assert python.is_file()
+    assert any("https://download.pytorch.org/whl/cu126" in command for command, _ in calls)
+
+
 def test_cuda_driver_without_working_torch_cuda_fails_clearly(tmp_path, monkeypatch):
     monkeypatch.setattr(runtime, "_uv", lambda *_: Path("/tools/uv"))
     monkeypatch.setattr(runtime, "run_logged", fake_installer([]))
@@ -128,6 +138,21 @@ def test_colab_installs_and_reuses_cuda_colmap_in_a_private_prefix(tmp_path, mon
     assert runtime.COLMAP_PACKAGE in commands[0] and "cuda-version=12.6" in commands[0]
     assert runtime.prepare_colmap(tmp_path, tmp_path) == executable
     assert commands[1:] == [[executable, "-h"], [executable, "-h"]]
+
+
+def test_docker_colmap_install_targets_cuda_without_driver(tmp_path, monkeypatch):
+    monkeypatch.setattr(runtime.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(runtime.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(runtime, "_gpu_present", lambda: False)
+    monkeypatch.setattr(runtime, "_download_micromamba", lambda path: None)
+    calls = []
+    monkeypatch.setattr(runtime, "run_logged", lambda cmd, *_, extra_env: calls.append((cmd, extra_env)))
+    result = runtime.prepare_colmap(tmp_path, tmp_path, verify_gpu=False)
+    assert result == tmp_path / "colmap-cuda126/bin/colmap"
+    assert len(calls) == 1
+    command, env = calls[0]
+    assert runtime.COLMAP_PACKAGE in command
+    assert env["CONDA_OVERRIDE_CUDA"] == "12.6"
 
 
 def test_health_check_runs_in_child_and_reports_import_error(tmp_path, monkeypatch):
