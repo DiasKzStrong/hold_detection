@@ -127,7 +127,7 @@ class RouteSelection(BaseModel):
     }]})
 
     hold_ids: list[str] = Field(min_length=2, description="Unique candidate holds from this analysis.")
-    start_hold_ids: list[str] = Field(min_length=1, description="One or more start IDs from the selection.")
+    start_hold_ids: list[str] = Field(min_length=1, max_length=2, description="One or two start IDs from the selection.")
     top_hold_id: str = Field(min_length=1, description="Finish ID, included in the selection and distinct from any start.")
 
 

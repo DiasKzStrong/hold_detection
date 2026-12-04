@@ -68,23 +68,67 @@ address in the app, and check `http://<laptop-lan-ip>:8000/healthz` in the
 phone browser first. On Windows 11 with WSL2, mirrored networking and a
 port-specific inbound firewall rule may be needed. [WSL networking](https://learn.microsoft.com/en-us/windows/wsl/networking)
 
-## Check the teammate’s route planner
+## Run the teammate's route planner
 
-1. First run the planner on its existing Blue V5 `scene.json`. Record its entry
-   point and whether it checks `schema_version`, `units` and `up_axis`.
-2. Submit a real 3D run. In Swagger, use `preparePlannerInput` with the selected
-   hold IDs and explicit start and finish. Save the returned `scene` object as
-   `planner-scene.json` and pass it to the same planner entry point.
-3. Compare route hold IDs with the source scene before rendering. The API
-   returns a scene with the same core field names as the Blue V5 example.
-   Current scenes use schema 5.0. Blue V5 uses 0.1, meters and Y-up. Fresh 3D
-   scenes use arbitrary units without calibration and can have an unresolved
-   up axis. A planner that requires physical reach distances needs calibrated
-   inputs, so verify the units before running it on a new capture.
+The planner reads both version 0.1 and version 5.0. It needs a 3D route in
+meters with Y up and one or two start holds. It requires a measured wall
+normal, wall angle, footprint, protrusion, height and RGB for each selected
+hold. Leave unsupported grip fields null where the planner permits them.
+Use the original file from the teammate as the first check.
 
-The smoke test accepts `--selection selection.json` to call the planner-input
-operation with real IDs and save the returned scene. Add
-`--reference /path/to/wallC_bluev5_holds.json` to report missing fields and
-differences in schema version, units and up axis. See the
-[API contract](openapi.json), [mobile integration guide](mobile-integration.md)
-and [calibration instructions](wall-pipeline.md#metric-scale-and-review-fields).
+From the DeMoSearch repo root:
+
+```bash
+git clone https://github.com/NarezIn/DeMoSearch-planner.git ../planner
+uv venv --python 3.12 ../planner/.venv
+uv pip install --python ../planner/.venv/bin/python -r ../planner/requirements.txt
+python3 scripts/run_teammate_planner.py /path/to/wallC_bluev5_holds.json \
+  --planner ../planner --planner-python ../planner/.venv/bin/python \
+  --output runs/meeting/blue-beta --check-only
+```
+
+For a new 3D capture, the live API can export a scene in arbitrary units.
+Use the completed run's registered undistorted images to identify two pixels
+on a measured span on the wall. Save this reference as JSON using the measured
+distance in meters. Use the following shape with your own image and pixels.
+
+```json
+{"image":"frame_00003.jpg","point_a_px":[320,550],"point_b_px":[320,180],"distance_m":0.5}
+```
+
+If automatic orientation is unresolved, save a separate vertical reference
+with `image`, `bottom_px` and `top_px` on a physically vertical line. Then use
+the same model runtime as the live API to re-export:
+
+```bash
+job_id=PASTE_JOB_ID
+PYTHONPATH="$PWD/src" runs/laptop-runtime/runtime-py312-cu126-v1/bin/python \
+  scripts/calibrate_planner_scene.py "runs/api/$job_id/result" \
+  --scale-reference scale-reference.json --up-reference up-reference.json \
+  --output runs/meeting/calibrated
+```
+
+Omit `--up-reference` when automatic orientation succeeds. Calibration reuses
+saved camera poses, depth and masks. It writes a paired `scene.json` and
+`wall_upright.glb` to the new directory. Use IDs from this calibrated scene
+for `selection.json`, with `hold_ids`, `start_hold_ids` and `top_hold_id`.
+Run the planner on the calibrated export:
+
+```bash
+PYTHONPATH="$PWD/src" python3 scripts/run_teammate_planner.py \
+  runs/meeting/calibrated/scene.json --selection selection.json \
+  --planner ../planner --planner-python ../planner/.venv/bin/python \
+  --output runs/meeting/planned --check-only
+```
+
+Once validation passes, rerun without `--check-only` to write the planner's
+`beta.json`. The default meeting budget is 100 search states. Increase
+`--budget` if the search reaches the limit. If the server already returned a
+metric Y-up scene and `planner-input` populated its role IDs, pass that JSON
+response directly without `--selection`. Render move IDs against the scene
+paired with the GLB. The calibrated export is separate from the original HTTP
+job, which retains its original scene and wall.
+
+See the [planner's route format](https://github.com/NarezIn/DeMoSearch-planner/blob/99e2427/docs/route_format.md),
+[mobile integration guide](mobile-integration.md) and
+[calibration instructions](wall-pipeline.md#metric-scale-and-review-fields).
