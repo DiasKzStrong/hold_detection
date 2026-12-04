@@ -13,8 +13,8 @@ def build_planner_input(scene, hold_ids, start_hold_ids, top_hold_id):
     missing = selected - holds.keys()
     if missing:
         raise ValueError("Unknown hold IDs: " + ", ".join(sorted(missing)))
-    if not starts or not starts <= selected or top_hold_id not in selected or top_hold_id in starts:
-        raise ValueError("Choose start and finish holds within the selection, with a distinct finish.")
+    if not 1 <= len(starts) <= 2 or not starts <= selected or top_hold_id not in selected or top_hold_id in starts:
+        raise ValueError("Choose one or two start holds and a distinct finish from the selection.")
 
     dimensions = 3 if scene["analysis_mode"] == "3d" else 2
     route_holds = []

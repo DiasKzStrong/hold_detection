@@ -1113,9 +1113,10 @@
               "type": "string"
             },
             "type": "array",
+            "maxItems": 2,
             "minItems": 1,
             "title": "Start Hold Ids",
-            "description": "One or more start IDs from the selection."
+            "description": "One or two start IDs from the selection."
           },
           "top_hold_id": {
             "type": "string",

@@ -77,7 +77,7 @@ before displaying distances. Uncalibrated runs use arbitrary units.
 ## Prepare input for the route planner
 
 After the analysis succeeds, the app or the route grouping component can select
-candidate holds and supply start and finish IDs. Post this JSON with the same
+candidate holds and supply one or two start IDs and a finish ID. Post this JSON with the same
 Bearer token to `POST /api/v1/analyses/{job_id}/planner-input`.
 
 ```json
