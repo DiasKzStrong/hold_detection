@@ -14,7 +14,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
-COPY src/ /app/src/
+# Copy only the installer helper before the slow dependency step, so that code
+# edits under src/ reuse the cached install layer instead of reinstalling it.
+COPY src/hold_detection/__init__.py src/hold_detection/notebook_runtime.py /app/src/hold_detection/
 COPY scripts/requirements-api.txt /app/scripts/requirements-api.txt
 
 RUN python3 - <<'PY'
@@ -36,6 +38,8 @@ for directory in ("cache", "colmap-cache", "bootstrap-tools"):
     rmtree(work / directory, ignore_errors=True)
 PY
 
+# Application code changes most often, so it is copied after the dependencies.
+COPY src/ /app/src/
 COPY scripts/docker_start.py /app/scripts/docker_start.py
 ENV PATH=/opt/demosearch/runtime-py312-cu126-v1/bin:$PATH \
     DEMO_COLMAP=/opt/demosearch/colmap-cuda126/bin/colmap \
