@@ -7,9 +7,11 @@
     "schema_version": "5.0",
     "analysis_mode": "2d",
     "units": "normalized_image",
-    "wall_bottom_height": 0,
+    "up_axis": null,
+    "wall_bottom_height": null,
     "wall": {
-      "scale_m_per_unit": 0
+      "glb_path": null,
+      "scale_m_per_unit": null
     },
     "holds": [
       {
@@ -18,9 +20,10 @@
           0.5,
           0.75
         ],
-        "height_m": 0,
+        "position_glb": null,
+        "height_m": null,
         "hold_type": "unknown",
-        "hold_type_confidence": 0,
+        "hold_type_confidence": null,
         "mean_color": [
           65,
           110,
@@ -43,16 +46,12 @@
       }
     ],
     "start_hold_ids": [],
-    "zero_filled_fields": [
-      "/wall_bottom_height",
-      "/holds/0/height_m",
-      "/holds/0/hold_type_confidence",
-      "/wall/scale_m_per_unit"
-    ]
+    "top_hold_id": null
   },
   "image": {
     "width": 640,
     "height": 480
   },
-  "image_url": "/api/v1/analyses/5f2efefb-816e-4cb7-b12e-81ce41d93a4b/image.jpg"
+  "image_url": "/api/v1/analyses/5f2efefb-816e-4cb7-b12e-81ce41d93a4b/image.jpg",
+  "glb_url": null
 }

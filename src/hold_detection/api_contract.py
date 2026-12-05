@@ -58,24 +58,26 @@ class Hold(BaseModel):
     )
     position_glb: Point3D | None = Field(default=None, description="Marker location in GLB coordinates.")
     hold_type: str | None = Field(default=None, description="Inferred grip type, or unknown when uncertain.")
-    height_m: float = Field(default=0, description="Metric height from the bottom of the captured section.")
-    hold_type_confidence: float = 0
-    height_from_wall_bottom: float = Field(default=0, description="Height relative to the captured section, in scene units.")
-    wall_angle_deg: float = 0
+    height_m: float | None = Field(default=None, description="Metric height from the bottom of the captured section.")
+    hold_type_confidence: float | None = None
+    height_from_wall_bottom: float | None = Field(
+        default=None, description="Height relative to the captured section, in scene units.",
+    )
+    wall_angle_deg: float | None = None
     wall_normal: Point3D | None = None
     footprint_m: Point2D | None = None
-    protrusion_m: float = 0
-    grip_area_m2: float = 0
-    slope_deg: float = 0
-    incut_angle_deg: float = 0
-    edge_depth_m: float = 0
-    n_faces: int = 0
-    surface_area_m2: float = 0
-    wall_like_area_frac: float = 0
-    plane_inliers: int = 0
-    height_3d: float = 0
-    aabb_volume_m3: float = 0
-    volume_m3: float = 0
+    protrusion_m: float | None = None
+    grip_area_m2: float | None = None
+    slope_deg: float | None = None
+    incut_angle_deg: float | None = None
+    edge_depth_m: float | None = None
+    n_faces: int | None = None
+    surface_area_m2: float | None = None
+    wall_like_area_frac: float | None = None
+    plane_inliers: int | None = None
+    height_3d: float | None = None
+    aabb_volume_m3: float | None = None
+    volume_m3: float | None = None
     geometry_status: Literal["multi_view", "single_view", "unmapped"] | None = None
     mean_color: tuple[int, int, int] | None = Field(default=None, description="Measured RGB, channels 0–255.")
     observation_ids: list[str] = Field(default_factory=list)
@@ -89,8 +91,8 @@ class Observation(BaseModel):
 
     id: str
     frame_id: str | None = None
-    hold_type_confidence: float = 0
-    detection_confidence: float = 0
+    hold_type_confidence: float | None = None
+    detection_confidence: float | None = None
     bbox_xyxy: tuple[float, float, float, float] | None = Field(
         default=None, description="Left, top, right, bottom in source-frame pixels. In 2D, use the prepared JPEG.",
     )
@@ -101,7 +103,7 @@ class Wall(BaseModel):
 
     glb_path: str | None = Field(default=None, description="Relative authenticated GLB URL for 3D.")
     glb_up_axis: Literal["y"] | None = Field(default=None, description="Null when upright orientation is unresolved.")
-    scale_m_per_unit: float = 0
+    scale_m_per_unit: float | None = None
 
 
 class Scene(BaseModel):
@@ -113,16 +115,13 @@ class Scene(BaseModel):
         default=None, description="Coordinate units. 2D uses positive Y down. Uncalibrated 3D uses arbitrary units.",
     )
     up_axis: Literal["y"] | None = Field(default=None, description="Y-up when 3D orientation was resolved.")
-    wall_bottom_height: float = 0
-    wall_bottom_raw_min: float = 0
+    wall_bottom_height: float | None = None
+    wall_bottom_raw_min: float | None = None
     wall: Wall
     holds: list[Hold]
     observations: list[Observation] = Field(default_factory=list)
     start_hold_ids: list[str] = Field(default_factory=list)
     top_hold_id: str | None = None
-    zero_filled_fields: list[str] = Field(
-        default_factory=list, description="Scene-relative JSON pointers to unavailable numeric values represented by zero.",
-    )
 
 
 class CompletedJob(Job):

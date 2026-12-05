@@ -50,7 +50,7 @@
           0.08
         ],
         "protrusion_m": 0.03,
-        "edge_depth_m": 0,
+        "edge_depth_m": null,
         "geometry_status": "multi_view",
         "geometry_reliable": false,
         "needs_review": true,
@@ -61,12 +61,12 @@
     ],
     "observations": [],
     "start_hold_ids": [],
+    "top_hold_id": null,
     "limitations": [
       "occluded_grip_metrics_unavailable"
-    ],
-    "zero_filled_fields": [
-      "/holds/0/edge_depth_m"
     ]
   },
+  "image": null,
+  "image_url": null,
   "glb_url": "/api/v1/analyses/d1875724-7548-4a24-814a-7a5e82f3def3/wall.glb"
 }

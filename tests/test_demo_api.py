@@ -111,9 +111,9 @@ def test_uploads_queue_and_return_mobile_artifacts(tmp_path, monkeypatch):
         assert video_data["scene"]["wall"]["glb_path"] == video_data["glb_url"]
         for data in complete:
             wire = data["scene"]
-            assert wire["holds"][0]["edge_depth_m"] == wire["holds"][0]["height_m"] == 0
+            assert wire["holds"][0]["edge_depth_m"] is None and wire["holds"][0]["height_m"] is None
             assert wire["holds"][2]["position"] is None
-            assert set(wire["zero_filled_fields"]) == {"/holds/0/edge_depth_m", "/holds/0/height_m"}
+            assert "zero_filled_fields" not in wire
         assert photo_data["scene"]["holds"][0]["position"] == [0.0, 0.9]
         downloaded = client.get(video_data["glb_url"])
         assert downloaded.headers["content-type"] == "model/gltf-binary"
@@ -128,8 +128,8 @@ def test_uploads_queue_and_return_mobile_artifacts(tmp_path, monkeypatch):
             assert [hold["id"] for hold in route["holds"]] == ["A", "B"]
             assert route["holds"][0]["is_start"] is True
             assert route["holds"][0]["mean_color"] == [1, 2, 3]
-            assert route["holds"][0]["edge_depth_m"] == route["holds"][0]["height_m"] == 0
-            assert set(route["zero_filled_fields"]) == {"/holds/0/edge_depth_m", "/holds/0/height_m"}
+            assert route["holds"][0]["edge_depth_m"] is None and route["holds"][0]["height_m"] is None
+            assert "zero_filled_fields" not in route
             assert route["holds"][1]["is_top"] is route["holds"][1]["is_finish"] is True
             assert len(client.get(url).json()["scene"]["holds"]) == 3
         bad = client.post(video_url + "/planner-input", json={**selection, "hold_ids": ["A", "B", "U"]})
@@ -185,10 +185,11 @@ def test_replay_returns_saved_artifacts_without_a_gpu(tmp_path, monkeypatch):
         assert upload["security"] == [{"DemoBearer": []}]
         status = paths[api.PREFIX + "/{job_id}"]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
         examples = paths[api.PREFIX + "/{job_id}"]["get"]["responses"]["200"]["content"]["application/json"]["examples"]
-        for key, mode in (("photo2d", "2d"), ("wall3d", "3d")):
+        for key, mode, unavailable in (("photo2d", "2d", "height_m"), ("wall3d", "3d", "edge_depth_m")):
             example = CompletedJob.model_validate(examples[key]["value"])
             assert example.mode == mode
-            assert example.scene.zero_filled_fields
+            assert getattr(example.scene.holds[0], unavailable) is None
+            assert "zero_filled_fields" not in examples[key]["value"]["scene"]
         assert set(status["discriminator"]["mapping"]) == {"queued", "running", "failed", "succeeded"}
         for suffix, media_type in (("image.jpg", "image/jpeg"), ("wall.glb", "model/gltf-binary")):
             download = paths[f"{api.PREFIX}/{{job_id}}/{suffix}"]["get"]

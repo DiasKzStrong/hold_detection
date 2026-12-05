@@ -102,12 +102,11 @@ metric, Y-up geometry must check `units` and `up_axis` before using the scene.
 
 ## Missing numeric measurements
 
-Both analysis results and planner inputs report unavailable scalar numbers
-as zero. `scene.zero_filled_fields` lists the scene-relative JSON pointers
-to these placeholders. Exclude them from physical calculations and hide
-unavailable measurements in the UI. Position and color arrays, booleans
-and strings retain their original types and nullability. In 2D, render
-the prepared JPEG with normalized XY positions.
+Both analysis results and planner inputs report unavailable measurements as
+`null`, never as a placeholder such as zero. A zero is a measured value.
+Exclude null values from physical calculations and hide them in the UI.
+Generated clients must keep these fields nullable. In 2D, render the prepared
+JPEG with normalized XY positions.
 
 See the [2D photo response](examples/analysis_2d.json) and
 [calibrated 3D response](examples/analysis_3d.json). These examples are also

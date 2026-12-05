@@ -218,10 +218,7 @@
                         "schema_version": "5.0",
                         "analysis_mode": "2d",
                         "units": "normalized_image",
-                        "wall_bottom_height": 0,
-                        "wall": {
-                          "scale_m_per_unit": 0
-                        },
+                        "wall": {},
                         "holds": [
                           {
                             "id": "hold_a",
@@ -229,9 +226,7 @@
                               0.5,
                               0.75
                             ],
-                            "height_m": 0,
                             "hold_type": "unknown",
-                            "hold_type_confidence": 0,
                             "mean_color": [
                               65,
                               110,
@@ -253,13 +248,7 @@
                             ]
                           }
                         ],
-                        "start_hold_ids": [],
-                        "zero_filled_fields": [
-                          "/wall_bottom_height",
-                          "/holds/0/height_m",
-                          "/holds/0/hold_type_confidence",
-                          "/wall/scale_m_per_unit"
-                        ]
+                        "start_hold_ids": []
                       },
                       "image": {
                         "width": 640,
@@ -322,7 +311,6 @@
                               0.08
                             ],
                             "protrusion_m": 0.03,
-                            "edge_depth_m": 0,
                             "geometry_status": "multi_view",
                             "geometry_reliable": false,
                             "needs_review": true,
@@ -335,9 +323,6 @@
                         "start_hold_ids": [],
                         "limitations": [
                           "occluded_grip_metrics_unavailable"
-                        ],
-                        "zero_filled_fields": [
-                          "/holds/0/edge_depth_m"
                         ]
                       },
                       "glb_url": "/api/v1/analyses/d1875724-7548-4a24-814a-7a5e82f3def3/wall.glb"
@@ -937,26 +922,50 @@
             "description": "Inferred grip type, or unknown when uncertain."
           },
           "height_m": {
-            "type": "number",
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Height M",
-            "description": "Metric height from the bottom of the captured section.",
-            "default": 0
+            "description": "Metric height from the bottom of the captured section."
           },
           "hold_type_confidence": {
-            "type": "number",
-            "title": "Hold Type Confidence",
-            "default": 0
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hold Type Confidence"
           },
           "height_from_wall_bottom": {
-            "type": "number",
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Height From Wall Bottom",
-            "description": "Height relative to the captured section, in scene units.",
-            "default": 0
+            "description": "Height relative to the captured section, in scene units."
           },
           "wall_angle_deg": {
-            "type": "number",
-            "title": "Wall Angle Deg",
-            "default": 0
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wall Angle Deg"
           },
           "wall_normal": {
             "anyOf": [
@@ -1004,64 +1013,136 @@
             "title": "Footprint M"
           },
           "protrusion_m": {
-            "type": "number",
-            "title": "Protrusion M",
-            "default": 0
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Protrusion M"
           },
           "grip_area_m2": {
-            "type": "number",
-            "title": "Grip Area M2",
-            "default": 0
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grip Area M2"
           },
           "slope_deg": {
-            "type": "number",
-            "title": "Slope Deg",
-            "default": 0
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Slope Deg"
           },
           "incut_angle_deg": {
-            "type": "number",
-            "title": "Incut Angle Deg",
-            "default": 0
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Incut Angle Deg"
           },
           "edge_depth_m": {
-            "type": "number",
-            "title": "Edge Depth M",
-            "default": 0
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Edge Depth M"
           },
           "n_faces": {
-            "type": "integer",
-            "title": "N Faces",
-            "default": 0
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "N Faces"
           },
           "surface_area_m2": {
-            "type": "number",
-            "title": "Surface Area M2",
-            "default": 0
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Surface Area M2"
           },
           "wall_like_area_frac": {
-            "type": "number",
-            "title": "Wall Like Area Frac",
-            "default": 0
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wall Like Area Frac"
           },
           "plane_inliers": {
-            "type": "integer",
-            "title": "Plane Inliers",
-            "default": 0
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plane Inliers"
           },
           "height_3d": {
-            "type": "number",
-            "title": "Height 3D",
-            "default": 0
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Height 3D"
           },
           "aabb_volume_m3": {
-            "type": "number",
-            "title": "Aabb Volume M3",
-            "default": 0
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Aabb Volume M3"
           },
           "volume_m3": {
-            "type": "number",
-            "title": "Volume M3",
-            "default": 0
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Volume M3"
           },
           "geometry_status": {
             "anyOf": [
@@ -1172,14 +1253,26 @@
             "title": "Frame Id"
           },
           "hold_type_confidence": {
-            "type": "number",
-            "title": "Hold Type Confidence",
-            "default": 0
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hold Type Confidence"
           },
           "detection_confidence": {
-            "type": "number",
-            "title": "Detection Confidence",
-            "default": 0
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detection Confidence"
           },
           "bbox_xyxy": {
             "anyOf": [
@@ -1365,14 +1458,26 @@
             "description": "Y-up when 3D orientation was resolved."
           },
           "wall_bottom_height": {
-            "type": "number",
-            "title": "Wall Bottom Height",
-            "default": 0
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wall Bottom Height"
           },
           "wall_bottom_raw_min": {
-            "type": "number",
-            "title": "Wall Bottom Raw Min",
-            "default": 0
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wall Bottom Raw Min"
           },
           "wall": {
             "$ref": "#/components/schemas/Wall"
@@ -1408,14 +1513,6 @@
               }
             ],
             "title": "Top Hold Id"
-          },
-          "zero_filled_fields": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Zero Filled Fields",
-            "description": "Scene-relative JSON pointers to unavailable numeric values represented by zero."
           }
         },
         "additionalProperties": true,
@@ -1553,9 +1650,15 @@
             "description": "Null when upright orientation is unresolved."
           },
           "scale_m_per_unit": {
-            "type": "number",
-            "title": "Scale M Per Unit",
-            "default": 0
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scale M Per Unit"
           }
         },
         "additionalProperties": true,
