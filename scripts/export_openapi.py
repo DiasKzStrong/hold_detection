@@ -7,7 +7,7 @@ import os
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from hold_detection.api import create_app
+from hold_detection.api import PREFIX, create_app
 
 
 def main():
@@ -21,12 +21,20 @@ def main():
         env = {"DEMO_API_TOKEN": "schema-only", "DEMO_SAM_WEIGHTS": str(placeholder)}
         with patch.dict(os.environ, env, clear=True):
             schema = create_app().openapi()
-    output = json.dumps(schema, indent=2, ensure_ascii=False) + "\n"
-    if args.check:
-        if not target.is_file() or target.read_text() != output:
-            parser.exit(1, "OpenAPI contract is out of date. Run scripts/export_openapi.py.\n")
-    else:
-        target.write_text(output)
+    response = schema["paths"][f"{PREFIX}/{{job_id}}"]["get"]["responses"]["200"]
+    examples = response["content"]["application/json"]["examples"]
+    artifacts = {
+        target: schema,
+        target.parent / "examples/analysis_2d.json": examples["photo2d"]["value"],
+        target.parent / "examples/analysis_3d.json": examples["wall3d"]["value"],
+    }
+    for path, value in artifacts.items():
+        output = json.dumps(value, indent=2, ensure_ascii=False) + "\n"
+        if args.check and (not path.is_file() or path.read_text() != output):
+            parser.exit(1, f"{path.name} is out of date. Run scripts/export_openapi.py.\n")
+        if not args.check:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(output)
 
 
 if __name__ == "__main__":

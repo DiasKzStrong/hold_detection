@@ -12,6 +12,7 @@ from PIL import Image
 from fastapi.testclient import TestClient
 
 from hold_detection import api
+from hold_detection.api_contract import CompletedJob
 
 
 def test_uploads_queue_and_return_mobile_artifacts(tmp_path, monkeypatch):
@@ -54,7 +55,7 @@ def test_uploads_queue_and_return_mobile_artifacts(tmp_path, monkeypatch):
             "schema_version": "5.0", "analysis_mode": mode, "wall": wall,
             "units": "meters" if mode == "3d" else "normalized_image",
             "holds": [
-                {"id": "A", "position": [0, 0, 0] if mode == "3d" else [0.0, 0.9], "mean_color": [1, 2, 3]},
+                {"id": "A", "position": [0, 0, 0] if mode == "3d" else [0.0, 0.9], "mean_color": [1, 2, 3], "edge_depth_m": None, "height_m": None},
                 {"id": "B", "position": [0, 1, 0] if mode == "3d" else [0.0, 0.1]},
                 {"id": "U", "position": None},
             ],
@@ -108,6 +109,12 @@ def test_uploads_queue_and_return_mobile_artifacts(tmp_path, monkeypatch):
         assert client.get(photo_data["image_url"], headers={"Authorization": ""}).status_code == 401
         assert "source_image" not in photo_data["scene"]["observations"][0]
         assert video_data["scene"]["wall"]["glb_path"] == video_data["glb_url"]
+        for data in complete:
+            wire = data["scene"]
+            assert wire["holds"][0]["edge_depth_m"] == wire["holds"][0]["height_m"] == 0
+            assert wire["holds"][2]["position"] is None
+            assert set(wire["zero_filled_fields"]) == {"/holds/0/edge_depth_m", "/holds/0/height_m"}
+        assert photo_data["scene"]["holds"][0]["position"] == [0.0, 0.9]
         downloaded = client.get(video_data["glb_url"])
         assert downloaded.headers["content-type"] == "model/gltf-binary"
         assert downloaded.content == b"glTF fixture"
@@ -121,6 +128,8 @@ def test_uploads_queue_and_return_mobile_artifacts(tmp_path, monkeypatch):
             assert [hold["id"] for hold in route["holds"]] == ["A", "B"]
             assert route["holds"][0]["is_start"] is True
             assert route["holds"][0]["mean_color"] == [1, 2, 3]
+            assert route["holds"][0]["edge_depth_m"] == route["holds"][0]["height_m"] == 0
+            assert set(route["zero_filled_fields"]) == {"/holds/0/edge_depth_m", "/holds/0/height_m"}
             assert route["holds"][1]["is_top"] is route["holds"][1]["is_finish"] is True
             assert len(client.get(url).json()["scene"]["holds"]) == 3
         bad = client.post(video_url + "/planner-input", json={**selection, "hold_ids": ["A", "B", "U"]})
@@ -175,6 +184,11 @@ def test_replay_returns_saved_artifacts_without_a_gpu(tmp_path, monkeypatch):
         assert "multipart/form-data" in upload["requestBody"]["content"]
         assert upload["security"] == [{"DemoBearer": []}]
         status = paths[api.PREFIX + "/{job_id}"]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
+        examples = paths[api.PREFIX + "/{job_id}"]["get"]["responses"]["200"]["content"]["application/json"]["examples"]
+        for key, mode in (("photo2d", "2d"), ("wall3d", "3d")):
+            example = CompletedJob.model_validate(examples[key]["value"])
+            assert example.mode == mode
+            assert example.scene.zero_filled_fields
         assert set(status["discriminator"]["mapping"]) == {"queued", "running", "failed", "succeeded"}
         for suffix, media_type in (("image.jpg", "image/jpeg"), ("wall.glb", "model/gltf-binary")):
             download = paths[f"{api.PREFIX}/{{job_id}}/{suffix}"]["get"]

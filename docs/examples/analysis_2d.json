@@ -1,0 +1,58 @@
+{
+  "id": "5f2efefb-816e-4cb7-b12e-81ce41d93a4b",
+  "status": "succeeded",
+  "mode": "2d",
+  "result_source": "inference",
+  "scene": {
+    "schema_version": "5.0",
+    "analysis_mode": "2d",
+    "units": "normalized_image",
+    "wall_bottom_height": 0,
+    "wall": {
+      "scale_m_per_unit": 0
+    },
+    "holds": [
+      {
+        "id": "hold_a",
+        "position": [
+          0.5,
+          0.75
+        ],
+        "height_m": 0,
+        "hold_type": "unknown",
+        "hold_type_confidence": 0,
+        "mean_color": [
+          65,
+          110,
+          170
+        ],
+        "observation_ids": [
+          "frame_00000:hold_a"
+        ]
+      }
+    ],
+    "observations": [
+      {
+        "id": "frame_00000:hold_a",
+        "bbox_xyxy": [
+          300,
+          340,
+          340,
+          380
+        ]
+      }
+    ],
+    "start_hold_ids": [],
+    "zero_filled_fields": [
+      "/wall_bottom_height",
+      "/holds/0/height_m",
+      "/holds/0/hold_type_confidence",
+      "/wall/scale_m_per_unit"
+    ]
+  },
+  "image": {
+    "width": 640,
+    "height": 480
+  },
+  "image_url": "/api/v1/analyses/5f2efefb-816e-4cb7-b12e-81ce41d93a4b/image.jpg"
+}

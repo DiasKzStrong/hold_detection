@@ -20,7 +20,9 @@ development machine's LAN address or a hosted URL.
    `image_url` and position hold markers within the displayed image bounds.
    In 3D, download the GLB from `glb_url` and plot the non-null
    `position_glb` values in its coordinate frame. Keep hold IDs attached to the
-   markers. Preserve `unknown` types and nullable geometry in client models.
+   markers. Keep `unknown` types and nullable position arrays in client models.
+   Hide scalar measurements listed in `scene.zero_filled_fields` even when the
+   response value is zero.
 5. For route selection, use the route grouping component or selected hold IDs.
    Call `preparePlannerInput` with candidate, start and finish IDs. Pass its
    returned `scene` to the external planner, then highlight the resulting

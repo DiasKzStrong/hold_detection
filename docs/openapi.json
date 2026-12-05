@@ -205,6 +205,144 @@
                     }
                   },
                   "title": "Response Getanalysis"
+                },
+                "examples": {
+                  "photo2d": {
+                    "summary": "2D photo with normalized XY coordinates",
+                    "value": {
+                      "id": "5f2efefb-816e-4cb7-b12e-81ce41d93a4b",
+                      "status": "succeeded",
+                      "mode": "2d",
+                      "result_source": "inference",
+                      "scene": {
+                        "schema_version": "5.0",
+                        "analysis_mode": "2d",
+                        "units": "normalized_image",
+                        "wall_bottom_height": 0,
+                        "wall": {
+                          "scale_m_per_unit": 0
+                        },
+                        "holds": [
+                          {
+                            "id": "hold_a",
+                            "position": [
+                              0.5,
+                              0.75
+                            ],
+                            "height_m": 0,
+                            "hold_type": "unknown",
+                            "hold_type_confidence": 0,
+                            "mean_color": [
+                              65,
+                              110,
+                              170
+                            ],
+                            "observation_ids": [
+                              "frame_00000:hold_a"
+                            ]
+                          }
+                        ],
+                        "observations": [
+                          {
+                            "id": "frame_00000:hold_a",
+                            "bbox_xyxy": [
+                              300,
+                              340,
+                              340,
+                              380
+                            ]
+                          }
+                        ],
+                        "start_hold_ids": [],
+                        "zero_filled_fields": [
+                          "/wall_bottom_height",
+                          "/holds/0/height_m",
+                          "/holds/0/hold_type_confidence",
+                          "/wall/scale_m_per_unit"
+                        ]
+                      },
+                      "image": {
+                        "width": 640,
+                        "height": 480
+                      },
+                      "image_url": "/api/v1/analyses/5f2efefb-816e-4cb7-b12e-81ce41d93a4b/image.jpg"
+                    }
+                  },
+                  "wall3d": {
+                    "summary": "Calibrated 3D wall with a GLB and partial grip measurements",
+                    "value": {
+                      "id": "d1875724-7548-4a24-814a-7a5e82f3def3",
+                      "status": "succeeded",
+                      "mode": "3d",
+                      "result_source": "inference",
+                      "scene": {
+                        "schema_version": "5.0",
+                        "analysis_mode": "3d",
+                        "units": "meters",
+                        "up_axis": "y",
+                        "source_file": "wall_upright.glb",
+                        "wall_object": "wall",
+                        "wall_bottom_height": 0,
+                        "height_reference": "mesh_bottom_percentile",
+                        "wall": {
+                          "glb_path": "/api/v1/analyses/d1875724-7548-4a24-814a-7a5e82f3def3/wall.glb",
+                          "glb_up_axis": "y",
+                          "scale_m_per_unit": 0.5
+                        },
+                        "holds": [
+                          {
+                            "id": "hold_a",
+                            "position": [
+                              0.3,
+                              0.8,
+                              0.1
+                            ],
+                            "position_glb": [
+                              0.3,
+                              0.8,
+                              0.1
+                            ],
+                            "height_m": 0.8,
+                            "hold_type": "jug",
+                            "hold_type_confidence": 0.87,
+                            "mean_color": [
+                              65,
+                              110,
+                              170
+                            ],
+                            "wall_normal": [
+                              0,
+                              0,
+                              1
+                            ],
+                            "wall_angle_deg": 0,
+                            "wall_kind": "vertical",
+                            "footprint_m": [
+                              0.12,
+                              0.08
+                            ],
+                            "protrusion_m": 0.03,
+                            "edge_depth_m": 0,
+                            "geometry_status": "multi_view",
+                            "geometry_reliable": false,
+                            "needs_review": true,
+                            "flags": [
+                              "grip_surface_metrics_unavailable"
+                            ]
+                          }
+                        ],
+                        "observations": [],
+                        "start_hold_ids": [],
+                        "limitations": [
+                          "occluded_grip_metrics_unavailable"
+                        ],
+                        "zero_filled_fields": [
+                          "/holds/0/edge_depth_m"
+                        ]
+                      },
+                      "glb_url": "/api/v1/analyses/d1875724-7548-4a24-814a-7a5e82f3def3/wall.glb"
+                    }
+                  }
                 }
               }
             }
@@ -799,50 +937,26 @@
             "description": "Inferred grip type, or unknown when uncertain."
           },
           "height_m": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
+            "type": "number",
             "title": "Height M",
-            "description": "Metric height from the bottom of the captured section."
+            "description": "Metric height from the bottom of the captured section.",
+            "default": 0
           },
           "hold_type_confidence": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Hold Type Confidence"
+            "type": "number",
+            "title": "Hold Type Confidence",
+            "default": 0
           },
           "height_from_wall_bottom": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
+            "type": "number",
             "title": "Height From Wall Bottom",
-            "description": "Height relative to the captured section, in scene units."
+            "description": "Height relative to the captured section, in scene units.",
+            "default": 0
           },
           "wall_angle_deg": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Wall Angle Deg"
+            "type": "number",
+            "title": "Wall Angle Deg",
+            "default": 0
           },
           "wall_normal": {
             "anyOf": [
@@ -890,15 +1004,64 @@
             "title": "Footprint M"
           },
           "protrusion_m": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Protrusion M"
+            "type": "number",
+            "title": "Protrusion M",
+            "default": 0
+          },
+          "grip_area_m2": {
+            "type": "number",
+            "title": "Grip Area M2",
+            "default": 0
+          },
+          "slope_deg": {
+            "type": "number",
+            "title": "Slope Deg",
+            "default": 0
+          },
+          "incut_angle_deg": {
+            "type": "number",
+            "title": "Incut Angle Deg",
+            "default": 0
+          },
+          "edge_depth_m": {
+            "type": "number",
+            "title": "Edge Depth M",
+            "default": 0
+          },
+          "n_faces": {
+            "type": "integer",
+            "title": "N Faces",
+            "default": 0
+          },
+          "surface_area_m2": {
+            "type": "number",
+            "title": "Surface Area M2",
+            "default": 0
+          },
+          "wall_like_area_frac": {
+            "type": "number",
+            "title": "Wall Like Area Frac",
+            "default": 0
+          },
+          "plane_inliers": {
+            "type": "integer",
+            "title": "Plane Inliers",
+            "default": 0
+          },
+          "height_3d": {
+            "type": "number",
+            "title": "Height 3D",
+            "default": 0
+          },
+          "aabb_volume_m3": {
+            "type": "number",
+            "title": "Aabb Volume M3",
+            "default": 0
+          },
+          "volume_m3": {
+            "type": "number",
+            "title": "Volume M3",
+            "default": 0
           },
           "geometry_status": {
             "anyOf": [
@@ -1007,6 +1170,16 @@
               }
             ],
             "title": "Frame Id"
+          },
+          "hold_type_confidence": {
+            "type": "number",
+            "title": "Hold Type Confidence",
+            "default": 0
+          },
+          "detection_confidence": {
+            "type": "number",
+            "title": "Detection Confidence",
+            "default": 0
           },
           "bbox_xyxy": {
             "anyOf": [
@@ -1191,6 +1364,16 @@
             "title": "Up Axis",
             "description": "Y-up when 3D orientation was resolved."
           },
+          "wall_bottom_height": {
+            "type": "number",
+            "title": "Wall Bottom Height",
+            "default": 0
+          },
+          "wall_bottom_raw_min": {
+            "type": "number",
+            "title": "Wall Bottom Raw Min",
+            "default": 0
+          },
           "wall": {
             "$ref": "#/components/schemas/Wall"
           },
@@ -1225,6 +1408,14 @@
               }
             ],
             "title": "Top Hold Id"
+          },
+          "zero_filled_fields": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Zero Filled Fields",
+            "description": "Scene-relative JSON pointers to unavailable numeric values represented by zero."
           }
         },
         "additionalProperties": true,
@@ -1362,15 +1553,9 @@
             "description": "Null when upright orientation is unresolved."
           },
           "scale_m_per_unit": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Scale M Per Unit"
+            "type": "number",
+            "title": "Scale M Per Unit",
+            "default": 0
           }
         },
         "additionalProperties": true,

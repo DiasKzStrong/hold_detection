@@ -100,6 +100,19 @@ A 2D scene uses relative image coordinates with positive Y down. A 3D scene can
 use arbitrary units and have an unresolved up axis. Any planner that requires
 metric, Y-up geometry must check `units` and `up_axis` before using the scene.
 
+## Missing numeric measurements
+
+Both analysis results and planner inputs report unavailable scalar numbers
+as zero. `scene.zero_filled_fields` lists the scene-relative JSON pointers
+to these placeholders. Exclude them from physical calculations and hide
+unavailable measurements in the UI. Position and color arrays, booleans
+and strings retain their original types and nullability. In 2D, render
+the prepared JPEG with normalized XY positions.
+
+See the [2D photo response](examples/analysis_2d.json) and
+[calibrated 3D response](examples/analysis_3d.json). These examples are also
+available for `GET /api/v1/analyses/{job_id}` in Swagger.
+
 ## Develop the app without a GPU
 
 Use an explicit replay server for app integration. Save a schema 5.0
