@@ -29,7 +29,6 @@ from .api_examples import analysis_examples
 from .capture.images import IMAGE_EXTENSIONS
 from .capture.prepare import VIDEO_EXTENSIONS
 from .scene.artifacts import SCENE_SCHEMA_VERSION, read_scene, read_single_image_size
-from .scene.numeric_nulls import zero_fill_numeric_nulls
 from .scene.route_input import build_planner_input
 
 
@@ -312,10 +311,20 @@ def create_app():
         },
     )
     def following(job_id: UUID):
+        """
+        Return a job's status, plus the scene and artifact links once it has succeeded.
+
+        Unavailable measurements stay null in the returned scene.
+
+        Args:
+            job_id (UUID): the analysis job ID.
+
+        Returns:
+            dict: the job status record, merged with the saved response when the job succeeded.
+        """
         job, status = job_status(job_id)
         if status["status"] == "succeeded":
             status.update(json.loads((job / "response.json").read_text()))
-            status["scene"] = zero_fill_numeric_nulls(status["scene"])
         return status
 
     @protected.get(
@@ -345,6 +354,18 @@ def create_app():
         },
     )
     def planner_input(job_id: UUID, selection: RouteSelection):
+        """
+        Build the route planner's input scene from a completed analysis and a hold selection.
+
+        Unavailable measurements stay null, so the planner never reads a placeholder as a measurement.
+
+        Args:
+            job_id (UUID): the analysis job ID.
+            selection (RouteSelection): candidate hold IDs, one or two start IDs and the finish ID.
+
+        Returns:
+            dict: the selected scene and the result source ("inference" or "replay").
+        """
         job, status = job_status(job_id)
         if status["status"] != "succeeded":
             raise HTTPException(409, "The analysis must complete before preparing planner input")
@@ -354,8 +375,7 @@ def create_app():
                                         selection.start_hold_ids, selection.top_hold_id)
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
-        return {"scene": zero_fill_numeric_nulls(scene),
-                "result_source": response.get("result_source", "inference")}
+        return {"scene": scene, "result_source": response.get("result_source", "inference")}
 
     @protected.get(
         f"{PREFIX}/{{job_id}}/wall.glb", response_class=FileResponse, tags=["Artifacts"],

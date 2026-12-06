@@ -1,9 +1,18 @@
 """Examples for the completed 2D and 3D analysis responses."""
 
-from .scene.numeric_nulls import zero_fill_numeric_nulls
 
+def analysis_examples(prefix: str) -> dict:
+    """
+    Build the OpenAPI examples for a completed 2D photo and a calibrated 3D wall.
 
-def analysis_examples(prefix):
+    Unavailable measurements are null, exactly as the API returns them.
+
+    Args:
+        prefix (str): API path prefix used to build the artifact URLs, e.g. "/api/v1/analyses".
+
+    Returns:
+        dict: OpenAPI examples keyed by name ("photo2d", "wall3d"), each with a summary and a value.
+    """
     photo_id = "5f2efefb-816e-4cb7-b12e-81ce41d93a4b"
     video_id = "d1875724-7548-4a24-814a-7a5e82f3def3"
     glb_url = f"{prefix}/{video_id}/wall.glb"
@@ -37,12 +46,12 @@ def analysis_examples(prefix):
     return {
         "photo2d": {"summary": "2D photo with normalized XY coordinates", "value": {
             "id": photo_id, "status": "succeeded", "mode": "2d", "result_source": "inference",
-            "scene": zero_fill_numeric_nulls(photo_scene), "image": {"width": 640, "height": 480},
+            "scene": photo_scene, "image": {"width": 640, "height": 480},
             "image_url": f"{prefix}/{photo_id}/image.jpg", "glb_url": None,
         }},
         "wall3d": {"summary": "Calibrated 3D wall with a GLB and partial grip measurements", "value": {
             "id": video_id, "status": "succeeded", "mode": "3d", "result_source": "inference",
-            "scene": zero_fill_numeric_nulls(video_scene), "image": None, "image_url": None,
+            "scene": video_scene, "image": None, "image_url": None,
             "glb_url": glb_url,
         }},
     }

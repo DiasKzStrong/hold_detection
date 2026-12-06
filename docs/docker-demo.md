@@ -25,6 +25,10 @@ Toolkit for Docker. [Docker GPU setup](https://docs.docker.com/desktop/features/
 The first build installs the pinned CUDA Python runtime, SAM 3 code and CUDA
 COLMAP. Build before the meeting, then reuse the image with `docker compose up`.
 Weights remain on the host and results persist in the `demo-runs` Docker volume.
+After editing code under `src/`, run `docker compose up --build` again. Docker
+reuses the installed dependencies and only copies the new code. Changes to
+`src/hold_detection/notebook_runtime.py`, `scripts/requirements-api.txt` or the
+dependency step in the `Dockerfile` reinstall the runtime.
 
 After the logs show the GPU and CUDA COLMAP, open
 [Swagger](http://127.0.0.1:8000/docs), authorize with the token from `.env`, and
