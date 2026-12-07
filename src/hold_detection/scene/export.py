@@ -6,16 +6,20 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
 from scipy.spatial import cKDTree
 from trimesh.transformations import transform_points
 
+from ..capture.gravity import photo_gravity
 from ..capture.images import processed_image
 from ..perception.geometry import crop_box
 from ..perception.hold_types import summarize_type_assignments
-from ..reconstruction.colmap import colmap_depth_path, lift_mask, read_colmap_cameras, read_colmap_depth
-from ..reconstruction.orientation import estimate_up, glb_frame_transform, manual_up
+from ..reconstruction.bolt_grid import bolt_grid_scale
+from ..reconstruction.colmap import (colmap_depth_path, lift_mask, read_colmap_cameras, read_colmap_depth,
+                                     robust_extent)
+from ..reconstruction.orientation import estimate_up, glb_frame_transform, gravity_up, manual_up
 from .artifacts import SCENE_FILENAME, SCENE_SCHEMA_VERSION, frame_record_paths
+from .grip_features import apply_grip_features, measure_grip_features
 
 
 BOTTOM_PERCENTILE = 0.5
@@ -53,13 +57,50 @@ def _observation(frame, hold):
 
 
 def fuse_holds(observations, scale_m_per_unit=None):
-    """Fuse overlapping visible 3D evidence; preserve single-view and unmapped holds for review."""
+    """
+    Fuse overlapping visible 3D evidence; preserve single-view and unmapped holds for review.
+
+    An observation joins the first earlier group of the same kind, without an observation from the
+    same frame, with a similar color, and whose every member shares at least 15% of its samples with
+    it (in both directions) within the distance tolerance. Groups whose bounding box lies farther
+    than the tolerance from the observation's samples cannot meet that rule and are skipped
+    without comparing samples, and each observation's KD-tree is built once.
+
+    Args:
+        observations (list[dict]): image observations, some with lifted 3D `geometry`.
+        scale_m_per_unit (float | None): metres per reconstruction unit, when known.
+
+    Returns:
+        list[list[dict]]: groups of observations, one group per physical hold.
+    """
     groups = []
+    # Union bounding box of each group's samples; groups without geometry never match.
+    lower = np.full((len(observations), 3), np.inf)
+    upper = np.full((len(observations), 3), -np.inf)
+    evidence = {}
+
+    def samples_and_tree(item):
+        """Return an observation's sample array and KD-tree, built once."""
+        key = id(item)
+        if key not in evidence:
+            samples = np.asarray(item["geometry"]["samples"])
+            evidence[key] = (samples, cKDTree(samples))
+        return evidence[key]
+
     for item in sorted(observations, key=lambda h: h["id"]):
         geometry = item.get("geometry")
         match = None
         if geometry:
-            for group in groups:
+            samples, tree = samples_and_tree(item)
+            tolerance = 0.04 / scale_m_per_unit if scale_m_per_unit else max(
+                1e-8, float(np.linalg.norm(geometry["extent"])) * 0.15)
+            # A tiny margin keeps this test conservative against rounding in the KD-tree distances.
+            reach = tolerance * (1 + 1e-9) + 1e-12
+            low, high = samples.min(axis=0), samples.max(axis=0)
+            count = len(groups)
+            near = np.all((lower[:count] <= high + reach) & (upper[:count] >= low - reach), axis=1)
+            for index in np.flatnonzero(near):
+                group = groups[index]
                 first = group[0]
                 if not first.get("geometry") or first["object_kind"] != item["object_kind"]:
                     continue
@@ -68,22 +109,23 @@ def fuse_holds(observations, scale_m_per_unit=None):
                 if item.get("color_lab") and first.get("color_lab"):
                     if np.linalg.norm(np.array(item["color_lab"]) - first["color_lab"]) > 30:
                         continue
-                tolerance = 0.04 / scale_m_per_unit if scale_m_per_unit else max(
-                    1e-8, float(np.linalg.norm(geometry["extent"])) * 0.15)
-                samples = np.asarray(geometry["samples"])
                 overlaps = []
                 for member in group:
-                    other = np.asarray(member["geometry"]["samples"])
-                    overlap = min(np.mean(cKDTree(other).query(samples)[0] <= tolerance),
-                                  np.mean(cKDTree(samples).query(other)[0] <= tolerance))
+                    other, other_tree = samples_and_tree(member)
+                    overlap = min(np.mean(other_tree.query(samples)[0] <= tolerance),
+                                  np.mean(tree.query(other)[0] <= tolerance))
                     overlaps.append(overlap)
                 if min(overlaps) >= 0.15:
-                    match = group
+                    match = index
                     break
         if match is None:
+            match = len(groups)
             groups.append([item])
         else:
-            match.append(item)
+            groups[match].append(item)
+        if geometry:
+            lower[match] = np.minimum(lower[match], low)
+            upper[match] = np.maximum(upper[match], high)
     return groups
 
 
@@ -109,7 +151,7 @@ def build_wall_scene(observations, mode, reconstruction=None, annotations=None, 
         points = np.concatenate([item["samples"] for item in valid]) if valid else None
         position = np.median(points, axis=0) if valid else None
         height = float(position @ up) if valid and up is not None else None
-        size = np.ptp(points, axis=0) if valid else None
+        size = robust_extent(points) if valid else None
         normals = [item["wall_normal"] for item in valid if item["wall_normal"] is not None]
         normal = np.mean(normals, axis=0) if normals else None
         if normal is not None:
@@ -136,7 +178,7 @@ def build_wall_scene(observations, mode, reconstruction=None, annotations=None, 
             if scale is not None and across_length > 1e-8:
                 across /= across_length
                 along = np.cross(normal, across)
-                footprint = (np.ptp(points @ np.column_stack((across, along)), axis=0) * scale).tolist()
+                footprint = (robust_extent(points @ np.column_stack((across, along))) * scale).tolist()
         protrusions = [item["protrusion"] for item in valid if item["protrusion"] is not None]
         typed = [item for item in group if item["hold_type"] != "unknown"]
         types = {item["hold_type"] for item in typed}
@@ -228,8 +270,124 @@ def build_wall_scene(observations, mode, reconstruction=None, annotations=None, 
                             "occluded_grip_metrics_unavailable", "aabb_volume_is_not_true_hold_volume"]}
 
 
-def export_wall_scene(run, mode, reconstruction_path=None, annotations_path=None, up_reference_path=None):
-    """Lift saved masks, retain all observations and write the graph algorithm's scene.json."""
+def capture_gravity(run):
+    """
+    Read each captured frame's phone gravity reading, in the frame's camera axes.
+
+    Captures prepared before the reading was recorded get it from their source photo, if it
+    still exists.
+
+    Args:
+        run (Path): the analysis folder, with capture/capture.json.
+
+    Returns:
+        dict[str, list[float] | None]: unit gravity by frame image name.
+    """
+    manifest_path = Path(run) / "capture" / "capture.json"
+    if not manifest_path.is_file():
+        return {}
+    gravity = {}
+    for frame in json.loads(manifest_path.read_text()).get("frames", []):
+        reading = frame.get("gravity_camera")
+        source = Path(frame.get("source") or "")
+        if "gravity_camera" not in frame and source.is_file():
+            try:
+                with Image.open(source) as image:
+                    reading = photo_gravity(image, ImageOps.exif_transpose(image).size)
+            except OSError:
+                reading = None
+        gravity[Path(frame["path"]).name] = reading
+    return gravity
+
+
+def frontal_frame_name(run):
+    """
+    Find the captured frame of the frontal photo, on which the climber picks the route.
+
+    Args:
+        run (Path): the analysis folder, with capture/capture.json.
+
+    Returns:
+        str | None: the frame's image name, such as "frame_00046.jpg", or None without a frontal photo.
+    """
+    manifest_path = Path(run) / "capture" / "capture.json"
+    if not manifest_path.is_file():
+        return None
+    frames = json.loads(manifest_path.read_text()).get("frames", [])
+    return next((Path(frame["path"]).name for frame in frames if frame.get("frontal")), None)
+
+
+def wall_orientation(run, cameras, reconstruction, up_reference_path=None):
+    """
+    Choose the scene's up direction: a vertical-line reference, else phone gravity, else camera poses.
+
+    Args:
+        run (Path): the analysis folder.
+        cameras (dict): registered cameras by image name.
+        reconstruction (dict): reconstruction.json.
+        up_reference_path (Path | str | None): an optional vertical-line reference JSON.
+
+    Returns:
+        dict: the orientation record; a gravity result that wasn't used is kept under "gravity".
+    """
+    if up_reference_path:
+        return manual_up(cameras, reconstruction["depth_directory"], json.loads(Path(up_reference_path).read_text()))
+    gravity = gravity_up(cameras, capture_gravity(run))
+    if gravity is not None and gravity["status"] == "calibrated":
+        return gravity
+    estimate = estimate_up(cameras)
+    return dict(estimate, gravity=gravity) if gravity is not None else estimate
+
+
+def bolt_scale(reconstruction, cameras, orientation, bolt_spacing_m, diagonal_bolt_spacing_m=None):
+    """
+    Add a bolt-grid scale to a reconstruction that has no scale yet.
+
+    Args:
+        reconstruction (dict): reconstruction.json.
+        cameras (dict): registered cameras by image name.
+        orientation (dict): the scene's orientation record.
+        bolt_spacing_m (float | None): the gym's bolt-hole spacing in metres for grids with
+            horizontal rows; None skips this.
+        diagonal_bolt_spacing_m (float | None): the spacing for diagonal grids; None uses bolt_spacing_m.
+
+    Returns:
+        dict: the reconstruction, with "scale_calibration" and, when found, the scale.
+    """
+    if bolt_spacing_m is None or reconstruction.get("scale_m_per_unit") is not None:
+        return reconstruction
+    up = orientation.get("up_vector") if orientation else None
+    if up is None:
+        calibration = {"status": "not_found", "source": "bolt_grid", "scale_m_per_unit": None,
+                       "spacing_m": bolt_spacing_m, "reason": "up_direction_unknown"}
+    else:
+        calibration = bolt_grid_scale(cameras, reconstruction["depth_directory"], reconstruction["image_source"],
+                                      up, bolt_spacing_m, diagonal_bolt_spacing_m)
+    reconstruction = dict(reconstruction, scale_calibration=calibration)
+    if calibration["scale_m_per_unit"] is not None:
+        reconstruction.update(scale_m_per_unit=calibration["scale_m_per_unit"], units="meters")
+    return reconstruction
+
+
+def export_wall_scene(run, mode, reconstruction_path=None, annotations_path=None, up_reference_path=None,
+                      bolt_spacing_m=None, diagonal_bolt_spacing_m=None):
+    """
+    Lift saved masks, retain all observations and write the graph algorithm's scene.json.
+
+    Args:
+        run (Path | str): the analysis folder.
+        mode (str): "2d" or "3d".
+        reconstruction_path (Path | str | None): reconstruction.json, required in 3D.
+        annotations_path (Path | str | None): optional human edits keyed by hold ID.
+        up_reference_path (Path | str | None): optional vertical-line reference for up (3D).
+        bolt_spacing_m (float | None): the gym's bolt-hole spacing in metres for grids with
+            horizontal rows; when given, a 3D reconstruction without a scale is scaled from the
+            bolt-hole grid.
+        diagonal_bolt_spacing_m (float | None): the spacing for diagonal grids; None uses bolt_spacing_m.
+
+    Returns:
+        dict: the scene, also written to scene.json.
+    """
     run = Path(run).resolve()
     if mode == "2d" and reconstruction_path:
         raise ValueError("Choose 3D mode to export a reconstruction")
@@ -238,21 +396,27 @@ def export_wall_scene(run, mode, reconstruction_path=None, annotations_path=None
         raise ValueError("3D export requires reconstruction.json")
     if up_reference_path and mode != "3d":
         raise ValueError("An up reference requires a 3D export")
+    if (bolt_spacing_m is not None or diagonal_bolt_spacing_m is not None) and mode != "3d":
+        raise ValueError("A bolt spacing requires a 3D export")
     cameras = read_colmap_cameras(reconstruction["camera_model"]) if reconstruction else {}
     orientation = None
     if mode == "3d":
-        orientation = (manual_up(cameras, reconstruction["depth_directory"],
-                                 json.loads(Path(up_reference_path).read_text()))
-                       if up_reference_path else estimate_up(cameras))
+        orientation = wall_orientation(run, cameras, reconstruction, up_reference_path)
+        if orientation["source"] == "photo_gravity" and "limitations" in reconstruction:
+            reconstruction = dict(reconstruction, limitations=[
+                item for item in reconstruction["limitations"] if item != "gravity_not_estimated"])
+        reconstruction = bolt_scale(reconstruction, cameras, orientation, bolt_spacing_m, diagonal_bolt_spacing_m)
     frame_paths = frame_record_paths(run)
     summary = json.loads((run / "inference/summary.json").read_text())
     if not frame_paths or summary["frame_count"] != len(frame_paths):
         raise ValueError("Inference frames are incomplete; resume segmentation before export")
     observations = []
     source_file = None
+    frame_ids = {}
     for frame_path in frame_paths:
         frame = json.loads(frame_path.read_text())
         source = Path(frame["source_image"])
+        frame_ids[source.name] = frame["frame_id"]
         if mode == "2d":
             source_file = source.name
         pixels = np.asarray(processed_image(frame)) if frame["holds"] and source.is_file() else None
@@ -302,6 +466,14 @@ def export_wall_scene(run, mode, reconstruction_path=None, annotations_path=None
                              reconstruction_to_glb=transform if glb_path else None,
                              wall_bottom_height=wall_bottom)
     scene.update(source_file=source_file, wall_bottom_raw_min=wall_bottom_raw_min)
+    if mode == "3d":
+        # Only registered frames are segmented, so an unregistered frontal photo has no frame here.
+        frontal = frontal_frame_name(run)
+        scene["frontal_frame_id"] = frame_ids.get(frontal) if frontal else None
+        # The frontal camera, in reconstruction coordinates, lets picked holds be matched by projection.
+        scene["frontal_camera"] = cameras.get(frontal) if scene["frontal_frame_id"] else None
+        if frontal and scene["frontal_frame_id"] is None:
+            scene["limitations"] = [*scene.get("limitations", []), "frontal_photo_not_registered"]
     scene["wall"]["input_crop"] = summary.get("input_crop")
     scene["wall"]["glb_path"] = glb_path
     if summary.get("grip_type_inference_enabled"):
@@ -331,6 +503,9 @@ def export_wall_scene(run, mode, reconstruction_path=None, annotations_path=None
                 temporary = Path(directory) / upright.name
                 mesh.export(temporary)
                 temporary.replace(upright)
+            # Grip features need metres and up; the mesh is now in the GLB frame.
+            if scale is not None:
+                apply_grip_features(scene, measure_grip_features(mesh, scene, transform))
     for observation in scene["observations"]:
         if observation["mask_path"]:
             observation["mask_path"] = "inference/" + observation["mask_path"]

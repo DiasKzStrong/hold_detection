@@ -7,9 +7,14 @@ from pathlib import Path
 
 from PIL import Image, ImageOps
 
+from .gravity import photo_gravity
 from .images import collect_images
 
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".m4v", ".avi", ".mkv", ".webm"}
+# COLMAP 3.13 switches bundle adjustment to the GPU from 50 registered images, and the CUDA
+# COLMAP build used here has a Ceres without CUDA support, so it aborts. 49 views stay below it:
+# 48 close-ups plus one frontal photo.
+DEFAULT_MAX_FRAMES = 49
 
 
 def source_identity(source):
@@ -23,12 +28,13 @@ def source_identity(source):
     ]).encode()).hexdigest()
 
 
-def prepare_capture(source, output, mode="2d", max_frames=80, video_stride_seconds=0.75,
-                    max_image_edge=1600, crop_xyxy=None):
+def prepare_capture(source, output, mode="2d", max_frames=DEFAULT_MAX_FRAMES, video_stride_seconds=0.75,
+                    max_image_edge=1600, crop_xyxy=None, frontal_photo=None):
     """
     Copy oriented RGB frames; 3D ordinary inputs never require a prebuilt GLB.
 
     Photo sets and videos with more frames than max_frames are sampled evenly down to max_frames.
+    A frontal photo is never dropped by sampling, and its frame is marked "frontal".
 
     Args:
         source (Path | str): a photo, photo folder, photo/Polycam ZIP or video.
@@ -38,6 +44,8 @@ def prepare_capture(source, output, mode="2d", max_frames=80, video_stride_secon
         video_stride_seconds (float): the target time between sampled video frames.
         max_image_edge (int): the longest allowed image edge in pixels after resizing.
         crop_xyxy (list[float] | None): optional normalized left, top, right, bottom crop for 2D.
+        frontal_photo (str | None): in a 3D photo folder, the path of the frontal photo, relative to
+            the folder; the climber picks the route on this photo.
 
     Returns:
         dict: the capture manifest also written to output/capture.json.
@@ -58,11 +66,18 @@ def prepare_capture(source, output, mode="2d", max_frames=80, video_stride_secon
             raise ValueError("Cropping is supported for single-photo 2D captures")
     if source.is_dir() and output.is_relative_to(source):
         raise ValueError("Output must be outside the input directory.")
+    frontal = None
+    if frontal_photo is not None:
+        frontal = (source / frontal_photo).resolve() if source.is_dir() else None
+        if mode != "3d" or frontal is None or not frontal.is_relative_to(source) or not frontal.is_file():
+            raise ValueError("A frontal photo must be a file inside a 3D photo folder")
     signature = {"source": str(source), "identity": source_identity(source), "mode": mode,
                  "max_frames": max_frames, "video_stride_seconds": video_stride_seconds,
                  "max_image_edge": max_image_edge}
     if crop_xyxy is not None:
         signature["crop_xyxy_normalized"] = crop_xyxy
+    if frontal is not None:
+        signature["frontal_photo"] = frontal.relative_to(source).as_posix()
     marker = output / "capture.json"
     if marker.exists():
         manifest = json.loads(marker.read_text())
@@ -82,10 +97,23 @@ def prepare_capture(source, output, mode="2d", max_frames=80, video_stride_secon
     frames = []
 
     def save(image, origin, timestamp=None):
+        """
+        Orient, crop and resize one frame, and record it in the manifest.
+
+        Args:
+            image (PIL.Image.Image): the source photo or video frame.
+            origin (Path): the file it came from.
+            timestamp (float | None): the video time in seconds, or None for photos.
+
+        Returns:
+            None
+        """
         path = images / f"frame_{len(frames):05d}.jpg"
         oriented = ImageOps.exif_transpose(image).convert("RGB")
+        # The phone's gravity reading, in the camera axes of the upright frame; cropping and
+        # resizing don't change directions. None for videos and photos without a reading.
         frame = {"path": path.relative_to(output).as_posix(), "source": str(origin),
-                 "timestamp_seconds": timestamp}
+                 "timestamp_seconds": timestamp, "gravity_camera": photo_gravity(image, oriented.size)}
         if crop_xyxy is not None:
             width, height = oriented.size
             box = (floor(left * width), floor(top * height), ceil(right * width), ceil(bottom * height))
@@ -94,6 +122,8 @@ def prepare_capture(source, output, mode="2d", max_frames=80, video_stride_secon
             oriented = oriented.crop(box)
         oriented.thumbnail((max_image_edge, max_image_edge), Image.Resampling.LANCZOS)
         oriented.save(path, quality=97)
+        if frontal is not None and Path(origin).resolve() == frontal:
+            frame["frontal"] = True
         frames.append(frame)
 
     if source.suffix.lower() in VIDEO_EXTENSIONS:
@@ -125,9 +155,14 @@ def prepare_capture(source, output, mode="2d", max_frames=80, video_stride_secon
             paths = collect_images(source)
         if mode == "2d" and len(paths) != 1:
             raise ValueError("2D mode requires exactly one photo.")
+        if frontal is not None and frontal not in [path.resolve() for path in paths]:
+            raise ValueError("The frontal photo is not a supported image")
         if len(paths) > max_frames:
             import numpy as np
-            paths = [paths[i] for i in np.linspace(0, len(paths) - 1, max_frames, dtype=int)]
+            others = [path for path in paths if path.resolve() != frontal]
+            keep = max_frames - (frontal is not None)
+            kept = {others[i] for i in np.linspace(0, len(others) - 1, keep, dtype=int)}
+            paths = [path for path in paths if path in kept or path.resolve() == frontal]
         for path in paths:
             with Image.open(path) as image:
                 save(image, path)

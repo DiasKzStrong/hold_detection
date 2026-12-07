@@ -1,11 +1,8 @@
 """Resumable per-frame inference for a prepared wall capture."""
 
 import json
-import os
 from pathlib import Path
 import shutil
-import subprocess
-import sys
 import time
 
 from ..capture.images import collect_images
@@ -13,6 +10,7 @@ from ..review.gallery import build_gallery
 from .assets import sha256
 from .color import measure_frame_colors
 from .hold_types import TYPE_PROPOSAL_FLOOR, classify_frames
+from .sam3_server import FrameSegmenter, find_server, release_gpu_memory, run_logged
 
 
 class PipelinePaused(Exception):
@@ -22,7 +20,28 @@ class PipelinePaused(Exception):
 def segment_capture(capture, run, reconstruction_path=None, sam_weights=None, type_weights=None,
                     device="0", confidence=0.5, stop_file=None, type_imgsz=1024,
                     type_min_score=0.5):
-    """Run class-agnostic SAM3, one frame per process, then attach YOLO26 RGB type proposals."""
+    """
+    Run class-agnostic SAM 3 on every frame, then attach YOLO26 RGB type proposals.
+
+    SAM 3 is loaded at most once: a running SAM 3 server (HOLD_SAM3_SERVER) segments the frames
+    when one is available; otherwise this process loads SAM 3 for the first frame that needs it
+    and reuses it for the rest. Completed frames are reused when a run resumes.
+
+    Args:
+        capture (Path | str): the prepared capture directory.
+        run (Path | str): the run directory that receives inference results.
+        reconstruction_path (Path | str | None): reconstruction.json; required in 3D.
+        sam_weights (Path | str | None): the SAM 3 checkpoint.
+        type_weights (Path | str | None): the optional YOLO hold-type checkpoint.
+        device (str): the CUDA device index.
+        confidence (float): the minimum SAM 3 detection score.
+        stop_file (Path | str | None): a file whose existence pauses the run between frames.
+        type_imgsz (int): the YOLO hold-type input size.
+        type_min_score (float): the minimum YOLO score for an assigned hold type.
+
+    Returns:
+        str: the inference directory.
+    """
     capture, run = Path(capture).resolve(), Path(run).resolve()
     manifest = json.loads((capture / "capture.json").read_text())
     reconstruction = json.loads(Path(reconstruction_path).read_text()) if reconstruction_path else None
@@ -38,8 +57,9 @@ def segment_capture(capture, run, reconstruction_path=None, sam_weights=None, ty
         raise ValueError("Hold-type inference image size must be positive")
     if type_weights and not TYPE_PROPOSAL_FLOOR <= type_min_score <= 1:
         raise ValueError(f"Hold-type minimum score must be between {TYPE_PROPOSAL_FLOOR} and 1")
+    server = find_server(weights, stop_file)
     settings = {"capture": manifest["settings"], "source": str(source), "confidence": confidence,
-                "sam_sha256": sha256(weights),
+                "sam_sha256": server.sha256 if server else sha256(weights),
                 "type_sha256": sha256(Path(type_weights)) if type_weights else None,
                 "type_imgsz": type_imgsz if type_weights else None}
     run.mkdir(parents=True, exist_ok=True)
@@ -58,6 +78,7 @@ def segment_capture(capture, run, reconstruction_path=None, sam_weights=None, ty
     logs.mkdir(exist_ok=True)
     stop_file = Path(stop_file) if stop_file else run / "STOP_REQUESTED"
     frame_summaries = []
+    local = None
     for index, image_path in enumerate(collect_images(source)):
         if stop_file.exists():
             raise PipelinePaused("Paused between frames; completed frames will be reused")
@@ -68,15 +89,23 @@ def segment_capture(capture, run, reconstruction_path=None, sam_weights=None, ty
             if batch.exists():
                 # Preserve an interrupted frame for inspection; retry it in a fresh directory.
                 batch.rename(batches / f"incomplete_{index:05d}_{time.time_ns()}")
-            command = [sys.executable, "-m", "hold_detection.cli", "sam3", str(source),
-                       "--output", str(batch), "--weights", str(weights), "--device", str(device),
-                       "--start", str(index), "--limit", "1", "--no-finalize",
-                       "--prompt", "climbing hold", "--volume-prompt", "climbing volume",
-                       "--conf", str(confidence), "--classifier", "none"]
-            with (logs / f"sam3_{index:05d}.log").open("w") as log:
-                completed = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT)
-            if completed.returncode:
-                raise RuntimeError(f"SAM3 failed for {image_path.name}; inspect {logs / f'sam3_{index:05d}.log'}")
+            log = logs / f"sam3_{index:05d}.log"
+            error = None
+            if server is not None:
+                try:
+                    error = server.segment(source, index, batch, confidence, log)
+                except (OSError, EOFError) as failure:
+                    print(f"SAM 3 server stopped answering ({failure}); loading SAM 3 for this analysis",
+                          flush=True)
+                    server = None
+                    if batch.exists():
+                        batch.rename(batches / f"incomplete_{index:05d}_{time.time_ns()}")
+            if server is None:
+                if local is None:
+                    local = FrameSegmenter(weights, device, weights_sha256=settings["sam_sha256"])
+                error = run_logged(log, lambda: local.segment(source, index, batch, confidence))
+            if error is not None:
+                raise RuntimeError(f"SAM3 failed for {image_path.name}; inspect {log}")
         summary = json.loads(summary_path.read_text())
         frame_summaries.extend(summary["frames"])
         for frame_dir in sorted(p.parent for p in batch.glob("*/holds.json")):
@@ -84,6 +113,10 @@ def segment_capture(capture, run, reconstruction_path=None, sam_weights=None, ty
             if not destination.exists():
                 shutil.copytree(frame_dir, destination)
         print(f"SAM3 {index + 1}: {image_path.name} {'reused' if reused else 'saved'}", flush=True)
+    if local is not None:
+        # Free SAM 3's GPU memory before the hold-type model loads.
+        local = None
+        release_gpu_memory()
     summaries = {"schema_version": "1.0", "frame_count": len(frame_summaries),
                  "detection_count": sum(frame["hold_count"] for frame in frame_summaries),
                  "segmentation_enabled": True,

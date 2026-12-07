@@ -101,7 +101,7 @@ def test_uploads_queue_and_return_mobile_artifacts(tmp_path, monkeypatch):
 
         photo_data, video_data = complete
         assert photo_data["result_source"] == video_data["result_source"] == "inference"
-        assert photo_data["image"] == {"width": 320, "height": 480}
+        assert photo_data["image"] == {"width": 320, "height": 480, "gravity_available": False}
         assert photo_data["glb_url"] is None
         photo_download = client.get(photo_data["image_url"])
         assert photo_download.headers["content-type"] == "image/jpeg"

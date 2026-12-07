@@ -46,6 +46,10 @@ class FailedJob(Job):
 class ImageSize(BaseModel):
     width: int = Field(gt=0)
     height: int = Field(gt=0)
+    gravity_available: bool | None = Field(
+        default=None, description="Whether the photo carries the phone's gravity reading. When false, a 3D "
+        "analysis that includes this photo may need the up direction from the climber.",
+    )
 
 
 class Hold(BaseModel):
@@ -122,6 +126,9 @@ class Scene(BaseModel):
     observations: list[Observation] = Field(default_factory=list)
     start_hold_ids: list[str] = Field(default_factory=list)
     top_hold_id: str | None = None
+    frontal_frame_id: str | None = Field(
+        default=None, description="3D only: the frame of the frontal photo, or null without a registered one.",
+    )
 
 
 class CompletedJob(Job):
@@ -131,6 +138,9 @@ class CompletedJob(Job):
     image_url: str | None = Field(default=None, description="Authenticated relative JPEG URL in 2D.")
     glb_url: str | None = Field(default=None, description="Authenticated relative GLB URL in 3D.")
     result_source: ResultSource = Field(default="inference", description="Replay returns saved data for integration tests.")
+    frontal_analysis_id: UUID | None = Field(
+        default=None, description="3D photo sets only: the 2D analysis of the frontal photo, included in the photo set.",
+    )
 
 
 JobStatus = Annotated[PendingJob | FailedJob | CompletedJob, Field(discriminator="status")]
@@ -151,6 +161,31 @@ class RouteSelection(BaseModel):
 class PlannerInput(BaseModel):
     scene: Scene
     result_source: ResultSource
+
+
+class HoldLink(BaseModel):
+    frontal_hold_id: str = Field(description="The hold's ID in the frontal photo's 2D analysis.")
+    hold_id: str = Field(description="The same hold's ID in the 3D analysis and the planner input.")
+    method: Literal["box", "projection"] = Field(
+        description="box: the hold boxes of both analyses overlap. projection: the 3D hold's centre "
+        "projects into the 2D box, used when the 3D analysis found the hold in other photos only.",
+    )
+    iou: float | None = Field(default=None, description="The box overlap, for box matches.")
+
+
+class Calibration(BaseModel):
+    scale_source: Literal["bolt_grid", "known_length", "given"] = Field(description="Where the metric scale came from.")
+    up_source: Literal["photo_gravity", "manual_reference", "camera_poses"] = Field(
+        description="Where the up direction came from. camera_poses is an estimate, typically a few degrees off.",
+    )
+
+
+class FrontalPlannerInput(PlannerInput):
+    hold_map: list[HoldLink] = Field(description="The selected 2D holds that were found in 3D. Use it to draw the plan.")
+    unmatched_frontal_hold_ids: list[str] = Field(
+        description="Selected 2D holds not found in 3D. They are left out of the planner input.",
+    )
+    calibration: Calibration
 
 
 class APIError(BaseModel):
