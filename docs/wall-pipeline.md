@@ -38,6 +38,15 @@ constructs a local wall through COLMAP, segments registered **undistorted images
 using their stereo depth maps. Repeated evidence is fused through color consistency and 3D
 sample overlap. Single-view and unmapped holds remain in the output for review.
 
+A 3D photo folder can name its frontal photo, the one the climber picks the route on, with
+`--frontal-photo NAME` (relative to the folder). Frame sampling never drops it, and the 3D scene
+names its frame in `frontal_frame_id` and its camera, in reconstruction coordinates, in
+`frontal_camera` (both null when the photo did not register). Holds picked on a 2D analysis of the
+same photo are matched to 3D holds through that frame (`scene/frontal_match.py`), by the API's
+`frontal-planner-input` route or the `frontal-planner-input` CLI command. For planner tests,
+`route-picker` writes an HTML page to pick a route on a scene's photo; see
+[demo-api.md](demo-api.md#pick-routes-offline).
+
 Enable `USE_2D_CROP` in the inference notebook to select the wall section using a
 rectangle and preview the crop. The `prepare-capture --crop-xyxy` CLI option accepts
 normalized left, top, right, and bottom edges on the EXIF-oriented source.
@@ -64,10 +73,20 @@ Color can fall back to the bounding box when a mask is unavailable. The hold's
 `flags` record this fallback. `start_hold_ids` lists the marked starts, and
 `top_hold_id` is populated when exactly one hold is marked as the finish.
 
-The 3D scene exporter estimates `wall.up_vector` from registered camera poses and
-records the result in `wall.up_orientation`. Upright views with enough variation
-in camera direction can provide a usable estimate. Ambiguous captures return
-`manual_required`.
+The 3D scene exporter sets `wall.up_vector` and records how in `wall.up_orientation`, trying
+in this order:
+
+1. a vertical-line reference (`--up-reference`, below);
+2. the phone's gravity reading in registered iPhone photos (`source: photo_gravity`). iPhones
+   store the accelerometer reading in the photo's Apple MakerNote, and uploads keep it, both
+   as HEIC and as the JPEG iOS makes from it. `prepare-capture` records it per frame as
+   `gravity_camera`, in the upright frame's camera axes; COLMAP's camera rotation turns it into
+   up. With several such photos, they must agree within 3 degrees, else the result is
+   `manual_required`. On walls A and C the frontal photos agreed within about 1 degree, and the
+   crash-mat floor of wall C was level within 2 degrees;
+3. an estimate from the registered camera poses. Upright views with enough variation in camera
+   direction can provide a usable estimate; on wall C it was about 6 degrees off. Ambiguous
+   captures return `manual_required`.
 
 The Colab picker accepts two clicks on a known vertical line in an undistorted
 registered image. The CLI accepts the same reference with `export-wall --up-reference`.
@@ -95,15 +114,20 @@ RUN/capture/capture.json
 RUN/reconstruction/reconstruction.json   # 3D only
 RUN/reconstruction/wall.glb              # raw reconstruction checkpoint
 RUN/wall_upright.glb                     # oriented export when up is resolved
-RUN/frame_batches/frame_00000/...        # completed model subprocess checkpoints
+RUN/frame_batches/frame_00000/...        # completed per-frame SAM 3 checkpoints
 RUN/inference/index.html                # mask/color/type review gallery
 RUN/inference/FRAME/holds.json
 RUN/logs/sam3_00000.log
 RUN/scene.json
 ```
 
-SAM3 uses a fresh process for each frame to release accumulated CPU/GPU memory. Prepared
-images have a maximum edge of 1600px; video/photos are sampled to at most 80 frames by default.
+SAM 3 loads at most once per analysis. When `HOLD_SAM3_SERVER` names the directory of a
+running SAM 3 server, the analysis sends each frame to that server and loads nothing
+itself; the Docker API starts such a server, so its jobs share one loaded model. Without a
+server, the analysis loads SAM 3 for the first frame that needs it and reuses it for the
+rest. Each frame is still saved as its own resumable checkpoint. Prepared
+images have a maximum edge of 1600px; video/photos are sampled to at most 49 frames by default,
+because COLMAP in the CUDA runtime aborts its GPU bundle adjustment from 50 registered images.
 Fewer than three overlapping views are rejected in 3D mode. More views, parallax and sharp
 images are needed for a useful reconstruction; three views are only a minimum input check.
 
@@ -208,7 +232,28 @@ on an **undistorted** image and their known physical distance:
 ```
 
 Both pixels need valid depth. This calibrates length, not gravity or wall orientation.
-Do not substitute original distorted-image coordinates. aabb_volume_m3 is an approximate
+Do not substitute original distorted-image coordinates.
+
+Without either, `--bolt-spacing-m` (API: `DEMO_BOLT_SPACING_M`) measures the scale from the
+wall's bolt-hole (T-nut) grid. Export finds the holes as small dark dots in every registered
+frame, lifts them through the stereo depth, and measures the distance between neighbouring
+holes on the wall plane; the known spacing divided by it is the scale. It needs the up
+direction, and it records its evidence in `wall.reconstruction.scale_calibration`: the spacing in
+reconstruction units, the grid's angle and type (`horizontal_rows` near 0 degrees, `diagonal`
+near 45), the spacing it used, and the number of hole pairs along each grid direction. When no
+grid is found, `status` is `not_found` and the scene stays unscaled.
+
+The test gym has two grid types, with different spacings. Give the distance between a hole and
+its nearest neighbour for each:
+
+| Grid | Example | Option | Docker default |
+|---|---|---|---|
+| Square, horizontal rows | wall C | `--bolt-spacing-m` | `0.1524` (15.24 cm) |
+| Diagonal, staggered rows | wall A | `--diagonal-bolt-spacing-m` | `0.165` (16.5 cm) |
+
+Both come from aligning a reconstruction with the wall's metric Polycam scan. Wall A's scan
+aligned well (16.5–16.6 cm); wall C's scan, with its holds cut out, aligned to only 3–4%
+(14.5–15.8 cm over three alignments), so 15.24 cm is the expected value inside that range. aabb_volume_m3 is an approximate
 bounding-box volume, not actual hold volume. Grip area, true volume, edge depth and hold-facing
 normal stay null. Local wall normals and protrusion are reviewable estimates from visible data.
 Occluded lips and openings leave grip fields null. `footprint_m` estimates across-wall
@@ -228,6 +273,21 @@ Human edits are a JSON map keyed by stable hold ID:
 Set DEMO_ANNOTATIONS and rerun only export, or pass --annotations-path to holds export-wall.
 Semantic edits do not overwrite geometry. Unknown types require an explicit downstream cost
 policy or human confirmation for a reviewed demo.
+
+## Grip features
+
+A calibrated 3D export also measures each hold's grip surface on the reconstructed mesh with
+`extract_holds`' feature code: `facing`, `grip_area_m2`, `slope_deg`, `incut_angle_deg`,
+`edge_depth_m`, `two_hands`, and the wall normal and angle from a local plane fit. Holds off the
+mesh keep `grip_surface_metrics_unavailable`. See
+[extract-holds.md](extract-holds.md#using-it-on-this-pipelines-reconstructions) for the method and
+its limits.
+
+When COLMAP's Poisson mesh, trimmed at its default of 10, keeps fewer than 0.2 faces per fused
+point, the reconstruction re-meshes the dense cloud with trim 7 and records `poisson_trim`. On the
+wall A keyframes the default mesh kept 96 to 1,250 faces; the re-mesh has about 2 million.
+Complete meshes have 1.9 to 5.1 faces per fused point (five runs of walls A and C), so they are
+never re-meshed: a fresh API run of wall C on 2026-12-07 kept `poisson_trim` 10.
 
 ## Annotated GLB matching
 
