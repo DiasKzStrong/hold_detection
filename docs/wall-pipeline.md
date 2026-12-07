@@ -103,7 +103,7 @@ RUN/scene.json
 ```
 
 SAM3 uses a fresh process for each frame to release accumulated CPU/GPU memory. Prepared
-images have a maximum edge of 1600px; video/photos are sampled to at most 48 frames by default.
+images have a maximum edge of 1600px; video/photos are sampled to at most 80 frames by default.
 Fewer than three overlapping views are rejected in 3D mode. More views, parallax and sharp
 images are needed for a useful reconstruction; three views are only a minimum input check.
 
