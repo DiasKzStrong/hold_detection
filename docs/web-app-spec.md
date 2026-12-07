@@ -3,7 +3,8 @@
 Status: draft of 2026-12-07. The web app lives in its own repository. This file is the contract
 between that app, this wall-analysis API and the route planner API. Parts marked **Planned** are not
 built yet; their request and response shapes are proposals and may change. Build against them with
-mocks, and check this file again before wiring them up.
+mocks, and check this file again before wiring them up. Parts marked **Optional, later** are not
+built and not needed for the demo: skip them for now.
 
 The product flow behind this spec is in [demo-app-plan.md](demo-app-plan.md).
 
@@ -47,7 +48,7 @@ web app server (for example the Vite dev server, run with --host for phones on t
   Accept at most 48 for now: COLMAP in the current image aborts with 50 or more photos.
 - Show thumbnails only for formats the browser can display (see [Photos](#photos)). For HEIC on
   Chrome, Edge and Firefox, show the file name instead.
-- Submit the frontal photo first (step 2 below). Start the 3D upload right after, without waiting
+- Submit the frontal photo first (step 1 below). Start the 3D upload right after, without waiting
   for the climber.
 
 ### 2. Hold picker
@@ -57,7 +58,7 @@ web app server (for example the Vite dev server, run with --host for phones on t
 - Then the climber marks one or two **start** holds and one **finish** hold among the selected
   holds.
 - **Scale** is measured automatically from the wall's bolt-hole (T-nut) grid in the 3D photos, and
-  the **up direction** from the photos' gravity reading. **Planned** fallbacks (see step 3): when
+  the **up direction** from the photos' gravity reading. **Optional, later** fallbacks (see step 3): when
   the scale is unknown, the climber taps the centres of two bolt holes on one straight line of
   neighbouring holes, several holes apart, and enters how many gaps lie between them (offer zoom:
   a bolt hole is about 1 cm wide); when the up direction is unknown, the climber taps two points
@@ -178,7 +179,7 @@ Response `200`:
   frontal photo, the scale is unknown (no bolt grid found), or the up direction is unknown. Show
   the message. For a missing match, let the climber pick another start or finish hold.
 
-**Planned:** fallbacks for an unknown scale or up direction. The climber taps two bolt holes and
+**Optional, later:** fallbacks for an unknown scale or up direction. The climber taps two bolt holes and
 enters the number of gaps between them (`bolts_px`, `bolt_gaps`), or taps two points on something
 vertical, lower one first (`vertical_px`), in prepared-image pixels. They need the 3D scene to be
 exported again with the new scale or up direction, which takes about a minute, so they will likely
@@ -250,7 +251,7 @@ What the app must do:
   files. The iPhone test ran in the Claude iOS app (WebKit, the same photo picker as Safari) and
   only matters if climbers later upload from their phones.
 - Android photos have no Apple gravity reading. Expect `gravity_available: false` there; the
-  vertical-line tap covers it.
+  optional vertical-line tap would cover it later.
 - The wall API limits one upload to 200 MiB by default (`DEMO_MAX_UPLOAD_MB`). Keep 3D uploads
   under that. Show a clear error on `413`.
 
@@ -261,7 +262,7 @@ The test page reads the picked files on the phone and uploads nothing:
 
 - The wall API has a replay mode that serves saved results without a GPU
   (`DEMO_API_REPLAY_ROOT`, see [demo-api.md](demo-api.md)).
-- Mock the **Planned** endpoints with the shapes above.
+- Mock the **Planned** parts with the shapes above.
 - The OpenAPI contract is in [openapi.json](openapi.json); the running API also serves it at
   `/openapi.json` and Swagger UI at `/docs`.
 
