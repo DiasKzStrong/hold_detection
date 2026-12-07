@@ -7,10 +7,32 @@ from .perception.segmentation import PipelinePaused, segment_capture
 
 
 def analyze_wall(source, output, mode="2d", sam_weights=None, type_weights=None,
-                 device="0", max_frames=48, colmap="colmap", scale_m_per_unit=None,
+                 device="0", max_frames=80, colmap="colmap", scale_m_per_unit=None,
                  quality="medium", annotations=None, confidence=0.5, scale_reference=None,
                  type_imgsz=1024, type_min_score=0.5):
-    """Run the complete photo/video workflow; resume completed preparation and reconstruction."""
+    """
+    Run the complete photo/video workflow; resume completed preparation and reconstruction.
+
+    Args:
+        source (Path | str): a photo, photo folder, ZIP or video to analyze.
+        output (Path | str): the run directory to create or resume.
+        mode (str): "2d" for one photo, "3d" for a multi-view capture.
+        sam_weights (Path | str | None): the SAM 3 checkpoint.
+        type_weights (Path | str | None): the optional YOLO hold-type checkpoint.
+        device (str): the CUDA device index, or "cpu".
+        max_frames (int): the most photos or video frames to keep; larger inputs are sampled evenly.
+        colmap (str): the COLMAP executable used in 3D.
+        scale_m_per_unit (float | None): a known metres-per-unit factor for the 3D reconstruction.
+        quality (str): COLMAP quality: "low", "medium", "high" or "extreme".
+        annotations (Path | str | None): optional human corrections keyed by hold ID.
+        confidence (float): the minimum SAM 3 detection score.
+        scale_reference (Path | str | None): optional known-length reference JSON.
+        type_imgsz (int): the YOLO hold-type input size.
+        type_min_score (float): the minimum YOLO score for an assigned hold type.
+
+    Returns:
+        dict: the exported scene, also written to output/scene.json.
+    """
     from .capture import prepare_capture
     from .reconstruction import reconstruct_wall
     from .scene import export_wall_scene

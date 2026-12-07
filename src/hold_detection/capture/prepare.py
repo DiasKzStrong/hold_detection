@@ -23,9 +23,25 @@ def source_identity(source):
     ]).encode()).hexdigest()
 
 
-def prepare_capture(source, output, mode="2d", max_frames=48, video_stride_seconds=0.75,
+def prepare_capture(source, output, mode="2d", max_frames=80, video_stride_seconds=0.75,
                     max_image_edge=1600, crop_xyxy=None):
-    """Copy oriented RGB frames; 3D ordinary inputs never require a prebuilt GLB."""
+    """
+    Copy oriented RGB frames; 3D ordinary inputs never require a prebuilt GLB.
+
+    Photo sets and videos with more frames than max_frames are sampled evenly down to max_frames.
+
+    Args:
+        source (Path | str): a photo, photo folder, photo/Polycam ZIP or video.
+        output (Path | str): the capture directory to create or resume.
+        mode (str): "2d" for one photo, "3d" for a multi-view capture.
+        max_frames (int): the most frames to keep; at least 2, and at least 3 in 3D.
+        video_stride_seconds (float): the target time between sampled video frames.
+        max_image_edge (int): the longest allowed image edge in pixels after resizing.
+        crop_xyxy (list[float] | None): optional normalized left, top, right, bottom crop for 2D.
+
+    Returns:
+        dict: the capture manifest also written to output/capture.json.
+    """
     source, output = Path(source).resolve(), Path(output).resolve()
     if mode not in {"2d", "3d"} or max_frames < 2 or video_stride_seconds <= 0 or max_image_edge < 64:
         raise ValueError("Choose mode 2d/3d, max_frames >= 2 and a positive video stride.")

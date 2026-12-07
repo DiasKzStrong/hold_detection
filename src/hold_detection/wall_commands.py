@@ -5,6 +5,15 @@ from pathlib import Path
 
 
 def add_wall_commands(commands):
+    """
+    Register the training and complete wall-analysis subcommands on the CLI.
+
+    Args:
+        commands (argparse._SubParsersAction): the subparser collection of the main parser.
+
+    Returns:
+        None
+    """
     download = commands.add_parser("download-yolo", help="Download HoldClassificatore from Roboflow using an environment key")
     download.add_argument("--output", type=Path, required=True)
     download.add_argument("--version", type=int, required=True)
@@ -38,7 +47,7 @@ def add_wall_commands(commands):
     capture.add_argument("source", type=Path)
     capture.add_argument("--output", type=Path, required=True)
     capture.add_argument("--mode", choices=["2d", "3d"], required=True)
-    capture.add_argument("--max-frames", type=int, default=48)
+    capture.add_argument("--max-frames", type=int, default=80)
     capture.add_argument("--video-stride-seconds", type=float, default=0.75)
     capture.add_argument("--max-image-edge", type=int, default=1600)
     capture.add_argument("--crop-xyxy", type=float, nargs=4,
@@ -78,7 +87,7 @@ def add_wall_commands(commands):
     analyze.add_argument("--type-imgsz", type=int, default=1024, help="YOLO hold-type inference input size")
     analyze.add_argument("--type-min-score", type=float, default=0.5, help="Minimum YOLO score for an assigned hold type")
     analyze.add_argument("--device", default="0")
-    analyze.add_argument("--max-frames", type=int, default=48)
+    analyze.add_argument("--max-frames", type=int, default=80)
     analyze.add_argument("--colmap", default="colmap")
     analyze.add_argument("--scale-m-per-unit", type=float)
     analyze.add_argument("--scale-reference", type=Path)
