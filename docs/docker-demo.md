@@ -30,6 +30,11 @@ reuses the installed dependencies and only copies the new code. Changes to
 `src/hold_detection/notebook_runtime.py`, `scripts/requirements-api.txt` or the
 dependency step in the `Dockerfile` reinstall the runtime.
 
+The API starts a SAM 3 server that loads the model once, about 80 s after startup, and keeps
+it on the GPU (about 3.4 GB) for every job. Jobs submitted earlier wait for it. Its log and
+state are in `/runs/.sam3/`. A CLI run started with `docker compose exec api` uses the same
+server, because the image sets `HOLD_SAM3_SERVER=/runs/.sam3`.
+
 After the logs show the GPU and CUDA COLMAP, open
 [Swagger](http://127.0.0.1:8000/docs), authorize with the token from `.env`, and
 submit a photo in 2D mode or a short video in 3D mode. Use `/healthz` to confirm

@@ -44,6 +44,9 @@ COPY scripts/docker_start.py /app/scripts/docker_start.py
 ENV PATH=/opt/demosearch/runtime-py312-cu126-v1/bin:$PATH \
     DEMO_COLMAP=/opt/demosearch/colmap-cuda126/bin/colmap \
     DEMO_API_ROOT=/runs \
-    DEMO_SAM_WEIGHTS=/models/sam3.pt
+    DEMO_SAM_WEIGHTS=/models/sam3.pt \
+    HOLD_SAM3_SERVER=/runs/.sam3 \
+    DEMO_BOLT_SPACING_M=0.1524 \
+    DEMO_DIAGONAL_BOLT_SPACING_M=0.165
 EXPOSE 8000
 CMD ["python", "/app/scripts/docker_start.py"]

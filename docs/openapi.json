@@ -34,7 +34,7 @@
           "Analysis"
         ],
         "summary": "Submit a wall capture",
-        "description": "Send multipart form data with one file and mode. Poll the returned status_url.",
+        "description": "Send multipart form data. 2D: mode and one photo as file. 3D: mode and a video as file, or the close-up photos as repeated photos parts plus frontal_analysis_id, the completed 2D analysis of the frontal photo; the server adds that photo to the set. Poll the returned status_url.",
         "operationId": "submitAnalysis",
         "requestBody": {
           "content": {
@@ -127,6 +127,16 @@
           },
           "503": {
             "description": "This replay server has no saved result for the requested mode.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The frontal analysis has not completed yet.",
             "content": {
               "application/json": {
                 "schema": {
@@ -524,6 +534,95 @@
         }
       }
     },
+    "/api/v1/analyses/{job_id}/frontal-planner-input": {
+      "post": {
+        "tags": [
+          "Planner"
+        ],
+        "summary": "Prepare planner input from holds picked on the frontal photo",
+        "description": "For a 3D photo set submitted with frontal_analysis_id. Send the 2D hold IDs picked on the frontal photo; they are matched to 3D holds. Selected holds not found in 3D are left out and listed. The returned scene, in metres with Y up, is input to the external planner.",
+        "operationId": "prepareFrontalPlannerInput",
+        "security": [
+          {
+            "DemoBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RouteSelection"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FrontalPlannerInput"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown job ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The 3D analysis has not completed successfully.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid selection; a start or finish hold not found in 3D; no frontal photo; or the 3D scale or up direction is unknown.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/analyses/{job_id}/wall.glb": {
       "get": {
         "tags": [
@@ -662,21 +761,86 @@
               "3d"
             ],
             "title": "Mode",
-            "description": "2d for a still photo, or 3d for a video."
+            "description": "2d for a still photo; 3d for a video or a photo set."
           },
           "file": {
-            "type": "string",
-            "contentMediaType": "application/octet-stream",
+            "anyOf": [
+              {
+                "type": "string",
+                "contentMediaType": "application/octet-stream"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "File",
-            "description": "Original filename with extension, such as wall.jpg or wall.mp4."
+            "description": "2D: the photo. 3D: a video. Original filename with extension, such as wall.jpg or wall.mp4."
+          },
+          "photos": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "contentMediaType": "application/octet-stream"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Photos",
+            "description": "3D photo set: the close-ups, one part per photo, original filenames. At most 48 are used."
+          },
+          "frontal_analysis_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Frontal Analysis Id",
+            "description": "3D photo set: the completed 2D analysis of the frontal photo, on which the route is picked."
           }
         },
         "type": "object",
         "required": [
-          "mode",
-          "file"
+          "mode"
         ],
         "title": "Body_submitAnalysis"
+      },
+      "Calibration": {
+        "properties": {
+          "scale_source": {
+            "type": "string",
+            "enum": [
+              "bolt_grid",
+              "known_length",
+              "given"
+            ],
+            "title": "Scale Source",
+            "description": "Where the metric scale came from."
+          },
+          "up_source": {
+            "type": "string",
+            "enum": [
+              "photo_gravity",
+              "manual_reference",
+              "camera_poses"
+            ],
+            "title": "Up Source",
+            "description": "Where the up direction came from. camera_poses is an estimate, typically a few degrees off."
+          }
+        },
+        "type": "object",
+        "required": [
+          "scale_source",
+          "up_source"
+        ],
+        "title": "Calibration"
       },
       "CompletedJob": {
         "properties": {
@@ -745,6 +909,19 @@
             "title": "Result Source",
             "description": "Replay returns saved data for integration tests.",
             "default": "inference"
+          },
+          "frontal_analysis_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Frontal Analysis Id",
+            "description": "3D photo sets only: the 2D analysis of the frontal photo, included in the photo set."
           }
         },
         "type": "object",
@@ -790,6 +967,49 @@
           "error"
         ],
         "title": "FailedJob"
+      },
+      "FrontalPlannerInput": {
+        "properties": {
+          "scene": {
+            "$ref": "#/components/schemas/Scene"
+          },
+          "result_source": {
+            "type": "string",
+            "enum": [
+              "inference",
+              "replay"
+            ],
+            "title": "Result Source"
+          },
+          "hold_map": {
+            "items": {
+              "$ref": "#/components/schemas/HoldLink"
+            },
+            "type": "array",
+            "title": "Hold Map",
+            "description": "The selected 2D holds that were found in 3D. Use it to draw the plan."
+          },
+          "unmatched_frontal_hold_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Unmatched Frontal Hold Ids",
+            "description": "Selected 2D holds not found in 3D. They are left out of the planner input."
+          },
+          "calibration": {
+            "$ref": "#/components/schemas/Calibration"
+          }
+        },
+        "type": "object",
+        "required": [
+          "scene",
+          "result_source",
+          "hold_map",
+          "unmatched_frontal_hold_ids",
+          "calibration"
+        ],
+        "title": "FrontalPlannerInput"
       },
       "HTTPValidationError": {
         "properties": {
@@ -1215,6 +1435,48 @@
         ],
         "title": "Hold"
       },
+      "HoldLink": {
+        "properties": {
+          "frontal_hold_id": {
+            "type": "string",
+            "title": "Frontal Hold Id",
+            "description": "The hold's ID in the frontal photo's 2D analysis."
+          },
+          "hold_id": {
+            "type": "string",
+            "title": "Hold Id",
+            "description": "The same hold's ID in the 3D analysis and the planner input."
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "box",
+              "projection"
+            ],
+            "title": "Method",
+            "description": "box: the hold boxes of both analyses overlap. projection: the 3D hold's centre projects into the 2D box, used when the 3D analysis found the hold in other photos only."
+          },
+          "iou": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Iou",
+            "description": "The box overlap, for box matches."
+          }
+        },
+        "type": "object",
+        "required": [
+          "frontal_hold_id",
+          "hold_id",
+          "method"
+        ],
+        "title": "HoldLink"
+      },
       "ImageSize": {
         "properties": {
           "width": {
@@ -1226,6 +1488,18 @@
             "type": "integer",
             "exclusiveMinimum": 0.0,
             "title": "Height"
+          },
+          "gravity_available": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gravity Available",
+            "description": "Whether the photo carries the phone's gravity reading. When false, a 3D analysis that includes this photo may need the up direction from the climber."
           }
         },
         "type": "object",
@@ -1513,6 +1787,18 @@
               }
             ],
             "title": "Top Hold Id"
+          },
+          "frontal_frame_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Frontal Frame Id",
+            "description": "3D only: the frame of the frontal photo, or null without a registered one."
           }
         },
         "additionalProperties": true,

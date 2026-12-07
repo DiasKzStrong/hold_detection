@@ -29,6 +29,17 @@ export DEMO_API_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(
 python -m uvicorn hold_detection.api:create_app --factory --host 0.0.0.0 --port 8000
 ```
 
+To keep SAM 3 loaded between jobs, also set `HOLD_SAM3_SERVER` to a writable directory,
+such as `runs/api/.sam3`. The API then starts one SAM 3 server process that every job uses.
+Without it, each job loads SAM 3 once.
+
+To get 3D results in metres, set `DEMO_BOLT_SPACING_M` to the gym's distance between neighbouring
+bolt holes on grids with horizontal rows, and `DEMO_DIAGONAL_BOLT_SPACING_M` to the same on
+diagonal grids (it defaults to the first). The Docker image sets `0.1524` and `0.165` for the test
+gym. Each 3D job then measures its scale from the wall's bolt-hole grid (see
+[wall-pipeline.md](wall-pipeline.md#metric-scale-and-review-fields)). Without them, or when no grid
+is found, 3D results stay in arbitrary units.
+
 For optional grip-type inference, set `DEMO_TYPE_WEIGHTS` to the YOLO checkpoint
 and `DEMO_TYPE_IMGSZ` to its input size. The default is 640. A single GPU is
 selected for SAM 3, YOLO and COLMAP with `DEMO_GPU_DEVICE`, which defaults to
@@ -47,7 +58,19 @@ curl -H "Authorization: Bearer $DEMO_API_TOKEN" \
   -F mode=2d -F file=@wall.jpg http://localhost:8000/api/v1/analyses
 ```
 
-For 3D, use `mode=3d` and upload a video such as `wall.mov` or `wall.mp4`.
+For 3D, use `mode=3d` and upload a video such as `wall.mov` or `wall.mp4`, or a photo set:
+the close-ups as repeated `photos` parts, plus `frontal_analysis_id`, the ID of a completed 2D
+analysis of the frontal photo. The server adds that photo to the set and never drops it when it
+samples the set down to 49 photos.
+
+```bash
+curl -H "Authorization: Bearer $DEMO_API_TOKEN" -F mode=3d -F frontal_analysis_id=<2D job id> \
+  -F photos=@close_01.jpg -F photos=@close_02.jpg -F photos=@close_03.jpg \
+  http://localhost:8000/api/v1/analyses
+```
+
+In 2D, `image.gravity_available` says whether the photo carries the iPhone's gravity reading,
+which gives a 3D analysis that includes it its up direction.
 The multipart request must have a Content-Length. The upload limit defaults
 to 200 MiB and the pending job limit to eight, including the running task.
 Tune these with `DEMO_MAX_UPLOAD_MB` and `DEMO_MAX_PENDING_JOBS`. A full queue
@@ -99,6 +122,39 @@ usable positions return HTTP 422. A job that has yet to succeed returns HTTP 409
 A 2D scene uses relative image coordinates with positive Y down. A 3D scene can
 use arbitrary units and have an unresolved up axis. Any planner that requires
 metric, Y-up geometry must check `units` and `up_axis` before using the scene.
+
+### Holds picked on the frontal photo
+
+For a 3D photo set submitted with `frontal_analysis_id`, post the same JSON with the **2D** hold
+IDs of the frontal analysis to `POST /api/v1/analyses/{3d job id}/frontal-planner-input`. The
+server matches them to 3D holds through the frontal photo's frame (its scene names it in
+`frontal_frame_id`): first by overlapping hold boxes, then by projecting 3D holds into the
+frontal camera. The response has the planner `scene` with 3D hold IDs, `hold_map` (each matched
+2D hold, its 3D hold and the method, `box` or `projection`), `unmatched_frontal_hold_ids` (left
+out of the scene) and `calibration` (`scale_source`, `up_source`). A start or finish hold without a
+3D match, an unknown scale or an unknown up direction returns HTTP 422 with the reason.
+
+On the wall C test set (46 close-ups plus the frontal photo `blue_v5.HEIC`), 116 of the 119
+frontal holds matched: 95 by box and 21 by projection. The whole flow took about 1 minute for
+2D and 4.7 minutes for 3D, before grip features were added to the export (about 30 s more).
+
+### Pick routes offline
+
+`route-picker` writes a self-contained HTML page with a scene's photo and hold boxes. Open it in
+Chrome, click the route's holds, then its one or two start holds and its finish hold, and
+download `selection.json`. On a 3D scene, pick on a frame such as the frontal photo's
+(`--frame frame_00046`); the page also downloads `route.json`, the planner input, ready for
+`python -m planner.cli route.json --body bodies/me.json`.
+
+```bash
+python -m hold_detection.cli route-picker runs/wallC --frame frame_00046 --output pick.html
+python -m hold_detection.cli planner-input runs/wallC selection.json --output route.json
+python -m hold_detection.cli frontal-planner-input runs/frontal runs/wallC selection.json --output route.json
+```
+
+`planner-input` takes the scene's own hold IDs; `frontal-planner-input` takes a frontal photo's 2D
+hold IDs and matches them like the API route. These need the project's Linux environment (WSL
+or the Docker image).
 
 ## Missing numeric measurements
 

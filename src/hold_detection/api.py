@@ -6,6 +6,7 @@ import fcntl
 from filecmp import cmp
 import json
 import logging
+import math
 import os
 from pathlib import Path
 from secrets import compare_digest
@@ -22,13 +23,15 @@ from fastapi.security import HTTPBearer
 from PIL import Image, ImageOps
 
 from .api_contract import (
-    AcceptedJob, Health, JobStatus, Mode, PlannerInput, RouteSelection, UPLOAD_ERRORS,
+    AcceptedJob, FrontalPlannerInput, Health, JobStatus, Mode, PlannerInput, RouteSelection, UPLOAD_ERRORS,
     ValidationErrorResponse, artifact_response, error_response,
 )
 from .api_examples import analysis_examples
 from .capture.images import IMAGE_EXTENSIONS
 from .capture.prepare import VIDEO_EXTENSIONS
+from .perception.sam3_server import SERVER_ENV
 from .scene.artifacts import SCENE_SCHEMA_VERSION, read_scene, read_single_image_size
+from .scene.frontal_match import frontal_planner_input
 from .scene.route_input import build_planner_input
 
 
@@ -38,9 +41,23 @@ PRIVATE_FIELDS = {
     "source_image", "mask_path", "image_source", "camera_model", "depth_directory",
     "mesh_path", "glb_path",
 }
+# The frontal photo's name inside a 3D job's photo folder; the close-ups are named photo_NNN.
+FRONTAL_NAME = "frontal"
 
 
 def write_status(job, mode, status, **fields):
+    """
+    Write a job's status record atomically.
+
+    Args:
+        job (Path): the job folder.
+        mode (str): "2d" or "3d".
+        status (str): "queued", "running", "succeeded" or "failed".
+        **fields: extra fields, such as "error".
+
+    Returns:
+        None
+    """
     pending = job / "status.tmp"
     pending.write_text(json.dumps({"id": job.name, "mode": mode, "status": status, **fields}))
     pending.replace(job / "status.json")
@@ -72,6 +89,20 @@ def checked_scene(directory, mode):
     return scene
 
 
+def photo_has_gravity(result):
+    """
+    Say whether a 2D analysis's photo carried the phone's gravity reading.
+
+    Args:
+        result (Path): the analysis result folder, with capture/capture.json.
+
+    Returns:
+        bool: True when the prepared frame recorded a gravity reading.
+    """
+    frames = json.loads((result / "capture" / "capture.json").read_text())["frames"]
+    return bool(frames) and frames[0].get("gravity_camera") is not None
+
+
 def prepared_photo(result):
     # Resolve the JPEG emitted by capture preparation, or the replay copy.
     replay_photo = result / "image.jpg"
@@ -86,7 +117,23 @@ def prepared_photo(result):
     raise ValueError("Missing prepared JPEG")
 
 
-def run_analysis(job, media, mode, options, worker_env, slots, replay):
+def run_analysis(job, media, mode, options, worker_env, slots, replay, frontal_analysis_id=None):
+    """
+    Run one analysis job in the worker thread and record its result.
+
+    Args:
+        job (Path): the job folder.
+        media (Path): the uploaded photo or video, or the folder of a 3D photo set.
+        mode (str): "2d" or "3d".
+        options (list[str]): extra analyze-wall options.
+        worker_env (dict[str, str]): the worker process environment.
+        slots (BoundedSemaphore): the queue slots; this job's slot is released at the end.
+        replay (Path | None): the replay fixture root, or None for inference.
+        frontal_analysis_id (str | None): for a 3D photo set, the frontal photo's 2D analysis.
+
+    Returns:
+        None
+    """
     try:
         write_status(job, mode, "running")
         result = job / "result"
@@ -103,7 +150,7 @@ def run_analysis(job, media, mode, options, worker_env, slots, replay):
             else:
                 prepared_photo(result)
                 width, height = read_single_image_size(result)
-                image = {"width": width, "height": height}
+                image = {"width": width, "height": height, "gravity_available": photo_has_gravity(result)}
         else:
             folder = replay / mode
             scene = checked_scene(folder, mode)
@@ -126,11 +173,14 @@ def run_analysis(job, media, mode, options, worker_env, slots, replay):
 
         exported = public_scene(scene)
         exported["wall"]["glb_path"] = glb_url
-        (job / "response.json").write_text(json.dumps({
+        response = {
             "scene": exported, "glb_url": glb_url, "image": image,
             "image_url": f"{PREFIX}/{job.name}/image.jpg" if mode == "2d" else None,
             "result_source": "replay" if replay is not None else "inference",
-        }, allow_nan=False))
+        }
+        if frontal_analysis_id is not None:
+            response["frontal_analysis_id"] = frontal_analysis_id
+        (job / "response.json").write_text(json.dumps(response, allow_nan=False))
         write_status(job, mode, "succeeded")
     except Exception:
         logger.exception("Wall analysis %s failed. Details are in %s", job.name, job / "worker.log")
@@ -164,8 +214,57 @@ def gpu_worker_config():
             raise RuntimeError("DEMO_TYPE_WEIGHTS must point to an existing checkpoint")
         options += ["--type-weights", str(Path(type_weights).resolve()), "--type-imgsz",
                     os.environ.get("DEMO_TYPE_IMGSZ", "640")]
+    for variable, option in (("DEMO_BOLT_SPACING_M", "--bolt-spacing-m"),
+                             ("DEMO_DIAGONAL_BOLT_SPACING_M", "--diagonal-bolt-spacing-m")):
+        if spacing := os.environ.get(variable):
+            try:
+                valid = math.isfinite(float(spacing)) and float(spacing) > 0
+            except ValueError:
+                valid = False
+            if not valid:
+                raise RuntimeError(f"{variable} must be a positive distance in metres")
+            options += [option, spacing]
 
     return options, worker_env
+
+
+def start_sam3_server(directory, worker_env):
+    """
+    Start the process that keeps SAM 3 loaded for every analysis.
+
+    Analyses find it through HOLD_SAM3_SERVER, which worker_env carries. Until it has loaded,
+    they wait for it; if it fails, each analysis loads SAM 3 itself.
+
+    Args:
+        directory (Path): the server's socket, key, state and log directory.
+        worker_env (dict[str, str]): the environment of analysis workers, with the GPU selection.
+
+    Returns:
+        subprocess.Popen: the server process.
+    """
+    directory.mkdir(parents=True, exist_ok=True)
+    command = [sys.executable, "-m", "hold_detection.perception.sam3_server", "--directory", str(directory),
+               "--weights", str(Path(os.environ["DEMO_SAM_WEIGHTS"]).resolve()), "--device", "0"]
+    with (directory / "server.log").open("a") as log:
+        return subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, env=worker_env)
+
+
+def stop_sam3_server(process):
+    """
+    Stop the SAM 3 server process.
+
+    Args:
+        process (subprocess.Popen): the server process.
+
+    Returns:
+        None
+    """
+    process.terminate()
+    try:
+        process.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
 
 
 def create_app():
@@ -176,8 +275,12 @@ def create_app():
     replay_path = os.environ.get("DEMO_API_REPLAY_ROOT")
     replay = Path(replay_path).resolve(strict=True) if replay_path else None
     replay_modes = set()
+    sam3_directory = None
     if replay is None:
         options, worker_env = gpu_worker_config()
+        if os.environ.get(SERVER_ENV):
+            sam3_directory = Path(os.environ[SERVER_ENV]).resolve()
+            worker_env[SERVER_ENV] = str(sam3_directory)
     else:
         options, worker_env = [], {}
         for mode, artifact in (("2d", "image.jpg"), ("3d", "wall.glb")):
@@ -208,9 +311,14 @@ def create_app():
                 saved = json.loads(path.read_text())
                 if saved["status"] in {"queued", "running"}:
                     write_status(path.parent, saved["mode"], "failed", error="The API restarted during analysis.")
-            with ThreadPoolExecutor(max_workers=1) as worker:
-                app.state.worker = worker
-                yield
+            sam3 = start_sam3_server(sam3_directory, worker_env) if sam3_directory else None
+            try:
+                with ThreadPoolExecutor(max_workers=1) as worker:
+                    app.state.worker = worker
+                    yield
+            finally:
+                if sam3 is not None:
+                    stop_sam3_server(sam3)
 
     app = FastAPI(
         title="DeMoSearch Wall Analysis API",
@@ -256,50 +364,136 @@ def create_app():
         return {"status": "ok", "result_source": "replay" if replay is not None else "inference",
                 "modes": sorted(replay_modes) if replay is not None else ["2d", "3d"]}
 
+    def job_status(job_id):
+        """
+        Read a job's folder and status record.
+
+        Args:
+            job_id (UUID | str): the analysis job ID.
+
+        Returns:
+            tuple[Path, dict]: the job folder and its status record.
+
+        Raises:
+            HTTPException: 404 for an unknown job.
+        """
+        job = root / str(job_id)
+        path = job / "status.json"
+        if not path.is_file():
+            raise HTTPException(404, "Unknown analysis")
+        return job, json.loads(path.read_text())
+
+    def frontal_source(frontal_analysis_id):
+        """
+        Find the uploaded photo of a completed 2D analysis, to add it to a 3D photo set.
+
+        Args:
+            frontal_analysis_id (UUID): the 2D analysis of the frontal photo.
+
+        Returns:
+            Path: the photo as uploaded, with its gravity reading.
+
+        Raises:
+            HTTPException: 422 for an unknown or 3D analysis, 409 while it has not succeeded.
+        """
+        try:
+            frontal_job, status = job_status(frontal_analysis_id)
+        except HTTPException as error:
+            raise HTTPException(422, "Unknown frontal analysis") from error
+        if status["mode"] != "2d":
+            raise HTTPException(422, "The frontal analysis must be a 2D analysis")
+        if status["status"] != "succeeded":
+            raise HTTPException(409, "The frontal analysis must complete first")
+        photos = sorted(frontal_job.glob("input.*"))
+        if len(photos) != 1:
+            raise HTTPException(422, "The frontal photo is unavailable")
+        return photos[0]
+
     @protected.post(
         PREFIX, status_code=202, response_model=AcceptedJob, tags=["Analysis"], operation_id="submitAnalysis",
         summary="Submit a wall capture",
-        description="Send multipart form data with one file and mode. Poll the returned status_url.",
-        responses=UPLOAD_ERRORS,
+        description=(
+            "Send multipart form data. 2D: mode and one photo as file. 3D: mode and a video as file, or "
+            "the close-up photos as repeated photos parts plus frontal_analysis_id, the completed 2D analysis "
+            "of the frontal photo; the server adds that photo to the set. Poll the returned status_url."
+        ),
+        responses={**UPLOAD_ERRORS, 409: error_response("The frontal analysis has not completed yet.")},
     )
     def submit(
-        mode: Annotated[Mode, Form(description="2d for a still photo, or 3d for a video.")],
-        file: Annotated[UploadFile, File(description="Original filename with extension, such as wall.jpg or wall.mp4.")],
+        mode: Annotated[Mode, Form(description="2d for a still photo; 3d for a video or a photo set.")],
+        file: Annotated[UploadFile | None, File(
+            description="2D: the photo. 3D: a video. Original filename with extension, such as wall.jpg or wall.mp4.",
+        )] = None,
+        photos: Annotated[list[UploadFile] | None, File(
+            description="3D photo set: the close-ups, one part per photo, original filenames. At most 48 are used.",
+        )] = None,
+        frontal_analysis_id: Annotated[UUID | None, Form(
+            description="3D photo set: the completed 2D analysis of the frontal photo, on which the route is picked.",
+        )] = None,
     ):
+        """
+        Queue an analysis of a photo, a video, or a photo set with a frontal photo.
+
+        Args:
+            mode (str): "2d" or "3d".
+            file (UploadFile | None): the photo (2D) or video (3D).
+            photos (list[UploadFile] | None): the close-ups of a 3D photo set.
+            frontal_analysis_id (UUID | None): the 2D analysis of a photo set's frontal photo.
+
+        Returns:
+            dict: the queued job's ID, mode, status and status URL.
+        """
         if replay is not None and mode not in replay_modes:
             raise HTTPException(503, f"Replay has no saved {mode} result")
-        extension = Path(file.filename or "").suffix.lower()
-        allowed = IMAGE_EXTENSIONS if mode == "2d" else VIDEO_EXTENSIONS
-        if extension not in allowed:
-            raise HTTPException(415, "Upload a photo for 2D or a video for 3D")
-        if not file.size:
+        photos = photos or []
+        if (file is None) == (not photos):
+            raise HTTPException(422, "Send one file, or a 3D photo set as photos parts")
+        if photos and mode != "3d":
+            raise HTTPException(422, "A photo set requires 3D mode")
+        if frontal_analysis_id is not None and not photos:
+            raise HTTPException(422, "A frontal photo belongs to a 3D photo set")
+        uploads = [file] if file is not None else photos
+        allowed = IMAGE_EXTENSIONS if mode == "2d" or photos else VIDEO_EXTENSIONS
+        extensions = [Path(upload.filename or "").suffix.lower() for upload in uploads]
+        if any(extension not in allowed for extension in extensions):
+            raise HTTPException(415, "Upload a photo for 2D, and a video or photos for 3D")
+        if not all(upload.size for upload in uploads):
             raise HTTPException(400, "The upload is empty")
-        if file.size > max_upload:
+        if sum(upload.size for upload in uploads) > max_upload:
             raise HTTPException(413, "Upload exceeds the configured limit")
+        frontal = frontal_source(frontal_analysis_id) if frontal_analysis_id is not None else None
+        if photos and len(photos) + (frontal is not None) < 3:
+            raise HTTPException(422, "3D needs at least three overlapping photos")
         if not slots.acquire(blocking=False):
             raise HTTPException(429, "The demo queue is full", headers={"Retry-After": "5"})
 
         job = root / str(uuid4())
         try:
             job.mkdir()
-            media = job / f"input{extension}"
-            with media.open("xb") as stream:
-                shutil.copyfileobj(file.file, stream)
+            job_options = list(options)
+            if photos:
+                media = job / "photos"
+                media.mkdir()
+                for index, (upload, extension) in enumerate(zip(photos, extensions)):
+                    with (media / f"photo_{index:03d}{extension}").open("xb") as stream:
+                        shutil.copyfileobj(upload.file, stream)
+                if frontal is not None:
+                    name = FRONTAL_NAME + frontal.suffix.lower()
+                    shutil.copyfile(frontal, media / name)
+                    job_options += ["--frontal-photo", name]
+            else:
+                media = job / f"input{extensions[0]}"
+                with media.open("xb") as stream:
+                    shutil.copyfileobj(file.file, stream)
             write_status(job, mode, "queued")
-            app.state.worker.submit(run_analysis, job, media, mode, options, worker_env, slots, replay)
+            app.state.worker.submit(run_analysis, job, media, mode, job_options, worker_env, slots, replay,
+                                    str(frontal_analysis_id) if frontal_analysis_id is not None else None)
         except Exception:
             slots.release()
             if job.is_dir():
                 shutil.rmtree(job)
             raise
         return {"id": job.name, "mode": mode, "status": "queued", "status_url": f"{PREFIX}/{job.name}"}
-
-    def job_status(job_id):
-        job = root / str(job_id)
-        path = job / "status.json"
-        if not path.is_file():
-            raise HTTPException(404, "Unknown analysis")
-        return job, json.loads(path.read_text())
 
     @protected.get(
         f"{PREFIX}/{{job_id}}", response_model=JobStatus, response_model_exclude_unset=True,
@@ -376,6 +570,53 @@ def create_app():
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
         return {"scene": scene, "result_source": response.get("result_source", "inference")}
+
+    @protected.post(
+        f"{PREFIX}/{{job_id}}/frontal-planner-input", response_model=FrontalPlannerInput,
+        response_model_exclude_unset=True, tags=["Planner"], operation_id="prepareFrontalPlannerInput",
+        summary="Prepare planner input from holds picked on the frontal photo",
+        description=(
+            "For a 3D photo set submitted with frontal_analysis_id. Send the 2D hold IDs picked on the "
+            "frontal photo; they are matched to 3D holds. Selected holds not found in 3D are left out and "
+            "listed. The returned scene, in metres with Y up, is input to the external planner."
+        ),
+        responses={
+            404: error_response("Unknown job ID."),
+            409: error_response("The 3D analysis has not completed successfully."),
+            422: {"model": ValidationErrorResponse, "description": (
+                "Invalid selection; a start or finish hold not found in 3D; no frontal photo; or the 3D scale "
+                "or up direction is unknown.")},
+        },
+    )
+    def frontal_planner(job_id: UUID, selection: RouteSelection):
+        """
+        Build the route planner's input from 2D hold IDs picked on the frontal photo.
+
+        Args:
+            job_id (UUID): the 3D analysis job ID.
+            selection (RouteSelection): 2D hold IDs, one or two 2D start IDs and the 2D finish ID.
+
+        Returns:
+            dict: the planner scene with 3D hold IDs, the 2D-to-3D hold links, the selected holds
+                not found in 3D, the calibration sources and the result source.
+        """
+        job, status = job_status(job_id)
+        if status["mode"] != "3d":
+            raise HTTPException(422, "Frontal planner input requires a 3D analysis")
+        if status["status"] != "succeeded":
+            raise HTTPException(409, "The analysis must complete before preparing planner input")
+        response = json.loads((job / "response.json").read_text())
+        if not response.get("frontal_analysis_id"):
+            raise HTTPException(422, "This 3D analysis was submitted without a frontal photo")
+        frontal_job, _ = job_status(response["frontal_analysis_id"])
+        frontal = json.loads((frontal_job / "response.json").read_text())
+        try:
+            result = frontal_planner_input(frontal["scene"], response["scene"], selection.hold_ids,
+                                           selection.start_hold_ids, selection.top_hold_id)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
+        result.pop("matching")
+        return {**result, "result_source": response.get("result_source", "inference")}
 
     @protected.get(
         f"{PREFIX}/{{job_id}}/wall.glb", response_class=FileResponse, tags=["Artifacts"],

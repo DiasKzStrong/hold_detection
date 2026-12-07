@@ -3,8 +3,19 @@
 import json
 from pathlib import Path
 
+from .capture.prepare import DEFAULT_MAX_FRAMES
+
 
 def add_wall_commands(commands):
+    """
+    Register the training and complete wall-analysis subcommands on the CLI.
+
+    Args:
+        commands (argparse._SubParsersAction): the subparser collection of the main parser.
+
+    Returns:
+        None
+    """
     download = commands.add_parser("download-yolo", help="Download HoldClassificatore from Roboflow using an environment key")
     download.add_argument("--output", type=Path, required=True)
     download.add_argument("--version", type=int, required=True)
@@ -38,9 +49,10 @@ def add_wall_commands(commands):
     capture.add_argument("source", type=Path)
     capture.add_argument("--output", type=Path, required=True)
     capture.add_argument("--mode", choices=["2d", "3d"], required=True)
-    capture.add_argument("--max-frames", type=int, default=48)
+    capture.add_argument("--max-frames", type=int, default=DEFAULT_MAX_FRAMES)
     capture.add_argument("--video-stride-seconds", type=float, default=0.75)
     capture.add_argument("--max-image-edge", type=int, default=1600)
+    capture.add_argument("--frontal-photo", help="3D photo folder only: the frontal photo, relative to the folder; never dropped")
     capture.add_argument("--crop-xyxy", type=float, nargs=4,
                          metavar=("LEFT", "TOP", "RIGHT", "BOTTOM"),
                          help="2D crop bounds normalized to the EXIF-oriented source photo")
@@ -69,6 +81,11 @@ def add_wall_commands(commands):
     export.add_argument("--annotations-path", type=Path)
     export.add_argument("--up-reference", dest="up_reference_path", type=Path,
                         help="JSON with the image name and bottom_px/top_px on a real vertical line")
+    export.add_argument("--bolt-spacing-m", type=float,
+                        help="Distance between neighbouring bolt holes of a grid with horizontal rows; "
+                        "scales an unscaled 3D reconstruction")
+    export.add_argument("--diagonal-bolt-spacing-m", type=float,
+                        help="The same for a diagonal grid; defaults to --bolt-spacing-m")
     analyze = commands.add_parser("analyze-wall", help="Complete 2D photo or 3D photos/video wall analysis")
     analyze.add_argument("source", type=Path)
     analyze.add_argument("--output", type=Path, required=True)
@@ -78,13 +95,35 @@ def add_wall_commands(commands):
     analyze.add_argument("--type-imgsz", type=int, default=1024, help="YOLO hold-type inference input size")
     analyze.add_argument("--type-min-score", type=float, default=0.5, help="Minimum YOLO score for an assigned hold type")
     analyze.add_argument("--device", default="0")
-    analyze.add_argument("--max-frames", type=int, default=48)
+    analyze.add_argument("--max-frames", type=int, default=DEFAULT_MAX_FRAMES)
     analyze.add_argument("--colmap", default="colmap")
     analyze.add_argument("--scale-m-per-unit", type=float)
     analyze.add_argument("--scale-reference", type=Path)
     analyze.add_argument("--quality", choices=["low", "medium", "high", "extreme"], default="medium")
     analyze.add_argument("--annotations", type=Path)
     analyze.add_argument("--confidence", type=float, default=0.5)
+    analyze.add_argument("--bolt-spacing-m", type=float,
+                         help="Distance between neighbouring bolt holes of a grid with horizontal rows; "
+                         "scales an unscaled 3D reconstruction")
+    analyze.add_argument("--diagonal-bolt-spacing-m", type=float,
+                         help="The same for a diagonal grid; defaults to --bolt-spacing-m")
+    analyze.add_argument("--frontal-photo", help="3D photo folder only: the frontal photo, relative to the folder; never dropped")
+    picker = commands.add_parser("route-picker", help="Write an HTML page to pick a route's holds on a scene's photo")
+    picker.add_argument("scene", type=Path, help="scene.json or its analysis folder")
+    picker.add_argument("--output", type=Path, required=True, help="The HTML page to write")
+    picker.add_argument("--frame", help="3D only: the frame to pick on, such as frame_00046; default: the frontal frame")
+    picker.add_argument("--image", type=Path, help="The photo, when the scene's recorded path is not on this computer")
+    route = commands.add_parser("planner-input", help="Write the planner's route scene for holds picked on the scene's photo")
+    route.add_argument("scene", type=Path, help="scene.json or its analysis folder")
+    route.add_argument("selection", type=Path, help="selection.json from route-picker")
+    route.add_argument("--output", type=Path, required=True)
+    frontal = commands.add_parser("frontal-planner-input",
+                                  help="Write the planner's route scene for holds picked on a frontal photo's 2D analysis")
+    frontal.add_argument("frontal_scene", type=Path, help="The frontal photo's 2D scene.json or analysis folder")
+    frontal.add_argument("scene", type=Path, help="The 3D scene.json or analysis folder that includes the frontal photo")
+    frontal.add_argument("selection", type=Path, help="selection.json from route-picker on the 2D scene")
+    frontal.add_argument("--output", type=Path, required=True)
+    frontal.add_argument("--frame", help="The frontal photo's frame in the 3D scene; default: the scene's frontal frame")
 
 
 def dispatch_wall_command(args):
@@ -99,6 +138,9 @@ def dispatch_wall_command(args):
         "segment-capture": ("perception.segmentation", "segment_capture"),
         "export-wall": ("scene", "export_wall_scene"),
         "analyze-wall": ("wall_pipeline", "analyze_wall"),
+        "route-picker": ("scene.route_tools", "write_route_picker"),
+        "planner-input": ("scene.route_tools", "write_planner_input"),
+        "frontal-planner-input": ("scene.route_tools", "write_frontal_planner_input"),
     }
     if args.command not in implementations:
         return None

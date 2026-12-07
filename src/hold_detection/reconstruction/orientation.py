@@ -53,6 +53,43 @@ def estimate_up(cameras):
     return dict(result, status="estimated", up_vector=up.tolist())
 
 
+# Readings from different photos of one wall agreed within about 1 degree on walls A and C.
+GRAVITY_MAX_SPREAD_DEG = 3.0
+
+
+def gravity_up(cameras, gravity_by_image, max_spread_deg=GRAVITY_MAX_SPREAD_DEG):
+    """
+    Find up from the phone gravity readings of registered photos.
+
+    COLMAP stores each camera's world-to-camera rotation R, so a camera-axes direction d is
+    R^T d in the reconstruction. Up is the opposite of gravity, averaged over the photos.
+
+    Args:
+        cameras (dict): registered cameras by image name, from read_colmap_cameras.
+        gravity_by_image (dict[str, list[float] | None]): unit gravity in each frame's camera axes.
+        max_spread_deg (float): the largest allowed angle between one photo's up and the mean.
+
+    Returns:
+        dict | None: the orientation record, or None when no registered photo has a reading.
+            Its status is "calibrated", or "manual_required" when the readings disagree.
+    """
+    photos = {name: -(np.asarray(gravity, dtype=float) @ np.asarray(cameras[name]["rotation"]))
+              for name, gravity in sorted(gravity_by_image.items()) if gravity and name in cameras}
+    if not photos:
+        return None
+    mean = np.sum([up / np.linalg.norm(up) for up in photos.values()], axis=0)
+    mean /= np.linalg.norm(mean)
+    angles = {name: float(np.degrees(np.arccos(np.clip(up @ mean / np.linalg.norm(up), -1, 1))))
+              for name, up in photos.items()}
+    result = {"status": "calibrated", "source": "photo_gravity", "up_vector": mean.tolist(),
+              "photos": [{"image": name, "angle_from_mean_deg": round(angle, 3)}
+                         for name, angle in angles.items()],
+              "spread_deg": round(max(angles.values()), 3)}
+    if result["spread_deg"] > max_spread_deg:
+        return dict(result, status="manual_required", up_vector=None, reason="gravity_readings_disagree")
+    return result
+
+
 def manual_up(cameras, depth_directory, reference):
     """Lift the bottom and top of a known vertical line and use their signed direction."""
     if not isinstance(reference, dict) or not {"image", "bottom_px", "top_px"} <= reference.keys():

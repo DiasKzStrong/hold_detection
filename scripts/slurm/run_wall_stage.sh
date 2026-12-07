@@ -37,7 +37,7 @@ case "${DEMO_STAGE}" in
   prepare)
     : "${DEMO_SOURCE:?Set DEMO_SOURCE to one photo, a photo folder/ZIP or a video}"
     exec "${DEMO_PYTHON}" -m hold_detection.cli prepare-capture "${DEMO_SOURCE}" \
-      --output "${DEMO_RUN}/capture" --mode "${DEMO_MODE}" --max-frames "${DEMO_MAX_FRAMES:-48}"
+      --output "${DEMO_RUN}/capture" --mode "${DEMO_MODE}" --max-frames "${DEMO_MAX_FRAMES:-49}"
     ;;
   fetch-sam3)
     : "${DEMO_SAM_WEIGHTS:?Set DEMO_SAM_WEIGHTS to the desired sam3.pt path}"
@@ -73,7 +73,7 @@ case "${DEMO_STAGE}" in
     if [[ -n "${DEMO_ANNOTATIONS:-}" ]]; then edits=(--annotations "${DEMO_ANNOTATIONS}"); fi
     exec "${DEMO_PYTHON}" -m hold_detection.cli analyze-wall "${DEMO_SOURCE}" \
       --output "${DEMO_RUN}" --mode "${DEMO_MODE}" --sam-weights "${DEMO_SAM_WEIGHTS}" \
-      --device 0 --max-frames "${DEMO_MAX_FRAMES:-48}" --colmap "${DEMO_COLMAP:-colmap}" \
+      --device 0 --max-frames "${DEMO_MAX_FRAMES:-49}" --colmap "${DEMO_COLMAP:-colmap}" \
       --quality "${DEMO_RECON_QUALITY:-medium}" --confidence "${DEMO_CONFIDENCE:-0.5}" \
       "${scale[@]}" "${types[@]}" "${edits[@]}"
     ;;

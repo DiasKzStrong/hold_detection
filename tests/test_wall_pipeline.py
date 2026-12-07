@@ -236,6 +236,57 @@ else:
     assert reconstruct_wall(capture, tmp_path / "reconstruction", str(external), scale_m_per_unit=2.0) == result
 
 
+@pytest.mark.parametrize("fused_points, remeshed", [(40, False), (1000, True)])
+def test_reconstruction_remeshes_only_a_nearly_empty_poisson_mesh(tmp_path, fused_points, remeshed):
+    # The default mesh is a 12-face box. Real complete meshes have 1.9 to 5.1 faces per fused
+    # point; wall A's nearly empty one had 0.003. The fallback re-meshes below 0.2.
+    photos = tmp_path / "photos"
+    photos.mkdir()
+    for index in range(3):
+        Image.new("RGB", (8, 8), (index * 30, 20, 90)).save(photos / f"{index}.jpg")
+    capture = tmp_path / "capture"
+    prepare_capture(photos, capture, mode="3d")
+    calls = tmp_path / "calls.txt"
+    external = tmp_path / "colmap"
+    external.write_text(f"#!{sys.executable}\n" + f'''
+import sys, shutil
+from pathlib import Path
+import trimesh
+args = sys.argv[1:]
+with open({str(calls)!r}, "a") as log:
+    log.write(" ".join(args) + "\\n")
+def option(name): return Path(args[args.index(name) + 1])
+if args[0] == 'automatic_reconstructor':
+    dense = option('--workspace_path') / 'dense/0'
+    (dense / 'sparse').mkdir(parents=True, exist_ok=True)
+    shutil.copytree(option('--image_path'), dense / 'images', dirs_exist_ok=True)
+    trimesh.creation.box().export(dense / 'meshed-poisson.ply')
+    (dense / 'fused.ply').write_bytes(b'ply\\nformat binary_little_endian 1.0\\nelement vertex {fused_points}\\nend_header\\n')
+    (dense / 'stereo/depth_maps').mkdir(parents=True, exist_ok=True)
+elif args[0] == 'model_converter':
+    target = option('--output_path')
+    (target / 'cameras.txt').write_text('1 PINHOLE 8 8 4 4 4 4\\n')
+    (target / 'images.txt').write_text(''.join(f'{{i+1}} 1 0 0 0 0 0 0 1 frame_{{i:05d}}.jpg\\n\\n' for i in range(3)))
+elif args[0] == 'poisson_mesher':
+    trimesh.creation.icosphere(subdivisions=3, radius=3).export(option('--output_path'))
+else:
+    raise SystemExit(2)
+''')
+    external.chmod(0o755)
+    result = reconstruct_wall(capture, tmp_path / "reconstruction", str(external))
+    commands = [line.split()[0] for line in calls.read_text().splitlines()]
+    mesh = trimesh.load_scene(result["glb_path"]).to_mesh()
+    if remeshed:
+        assert commands == ["automatic_reconstructor", "model_converter", "poisson_mesher"]
+        assert "--PoissonMeshing.trim 7" in calls.read_text()
+        assert result["poisson_trim"] == 7 and result["mesh_path"].endswith("meshed-poisson-trim7.ply")
+        np.testing.assert_allclose(mesh.extents, [6, 6, 6], atol=0.1)
+    else:
+        assert commands == ["automatic_reconstructor", "model_converter"], "a complete mesh is never re-meshed"
+        assert result["poisson_trim"] == 10 and result["mesh_path"].endswith("dense/0/meshed-poisson.ply")
+        np.testing.assert_allclose(mesh.extents, [1, 1, 1])
+
+
 def test_annotated_glb_matching_requires_alignment_and_keeps_stable_target_ids(tmp_path):
     from hold_detection.scene.correspondence import match_annotated_glb
     mesh = trimesh.Scene()
@@ -254,7 +305,8 @@ def test_annotated_glb_matching_requires_alignment_and_keeps_stable_target_ids(t
 
 
 def test_segmentation_reuses_completed_frame_processes_and_exports_final_scene(tmp_path, monkeypatch):
-    from hold_detection.perception import models
+    from hold_detection.perception import models, segmentation
+    from hold_detection.perception.assets import sha256
     from hold_detection.perception.segmentation import segment_capture
     source = tmp_path / "photo.jpg"
     Image.new("RGB", (20, 20), "blue").save(source)
@@ -277,13 +329,14 @@ def test_segmentation_reuses_completed_frame_processes_and_exports_final_scene(t
             assert settings["imgsz"] == 640
             return [Detection((2, 2, 9, 9), 0.4, "jug")]
 
-    def model_process(command, **kwargs):
-        assert "--no-finalize" in command and command[3] == "sam3"
-        run_inference(Path(command[4]), Path(command[command.index("--output") + 1]), Detector(),
-                      start=int(command[command.index("--start") + 1]), limit=1, finalize=False)
-        return subprocess.CompletedProcess(command, 0)
+    class Segmenter:
+        def __init__(self, weights_path, device, weights_sha256=None):
+            assert weights_path == weights.resolve() and weights_sha256 == sha256(weights)
 
-    monkeypatch.setattr(subprocess, "run", model_process)
+        def segment(self, source, index, output, confidence):
+            run_inference(Path(source), Path(output), Detector(), start=index, limit=1, finalize=False)
+
+    monkeypatch.setattr(segmentation, "FrameSegmenter", Segmenter)
     monkeypatch.setattr(models, "HoldDetector", TypeDetector)
     run = tmp_path / "run"
     segment_capture(capture, run, sam_weights=weights, type_weights=type_weights, type_imgsz=640)
@@ -299,10 +352,10 @@ def test_segmentation_reuses_completed_frame_processes_and_exports_final_scene(t
     assert initial["review"]["type_assignment"]["unknown_observations_by_reason"]["below_type_min_score"] == 1
     assert initial["wall"]["input_crop"] == prepared["frames"][0]["input_crop"]
 
-    def unexpected_process(*args, **kwargs):
+    def unexpected_model(*args, **kwargs):
         raise AssertionError("A completed inference frame must not run again")
 
-    monkeypatch.setattr(subprocess, "run", unexpected_process)
+    monkeypatch.setattr(segmentation, "FrameSegmenter", unexpected_model)
     frame_path = next((run / "inference").glob("*/holds.json"))
     frame = json.loads(frame_path.read_text())
     frame["holds"][0]["route_candidate_id"] = "stale_group"

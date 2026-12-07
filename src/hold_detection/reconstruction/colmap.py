@@ -79,6 +79,33 @@ def read_colmap_cameras(folder):
     return images
 
 
+# COLMAP's automatic reconstructor meshes with Poisson trim 10. On sparse dense clouds, such as
+# 1024 x 768 Polycam keyframes, that trims away nearly every face (wall A: 1,250 faces from
+# 487,675 points). Complete meshes have 1.9-2.5 faces per fused point, so below this ratio the
+# cloud is meshed again with the lower trim.
+MIN_FACES_PER_FUSED_POINT = 0.2
+FALLBACK_POISSON_TRIM = 7
+
+
+def ply_vertex_count(path):
+    """
+    Read the vertex count from a PLY file's header.
+
+    Args:
+        path (Path): the PLY file.
+
+    Returns:
+        int: the number of vertices, or 0 when the header has none.
+    """
+    with open(path, "rb") as stream:
+        for line in stream:
+            if line.startswith(b"element vertex"):
+                return int(line.split()[2])
+            if line.strip() == b"end_header":
+                break
+    return 0
+
+
 def reconstruct_wall(capture, output, colmap="colmap", quality="medium", scale_m_per_unit=None, scale_reference=None):
     """Run resumable COLMAP SfM/MVS and export its mesh with trimesh."""
     import trimesh
@@ -139,7 +166,14 @@ def reconstruct_wall(capture, output, colmap="colmap", quality="medium", scale_m
     cameras = read_colmap_cameras(text)
     if len(cameras) < 3:
         raise RuntimeError("Fewer than three images registered in the selected COLMAP component")
-    mesh = trimesh.load(dense / "meshed-poisson.ply", force="mesh", process=False)
+    mesh_path = dense / "meshed-poisson.ply"
+    mesh = trimesh.load(mesh_path, force="mesh", process=False)
+    remeshed = len(mesh.faces) < MIN_FACES_PER_FUSED_POINT * ply_vertex_count(dense / "fused.ply")
+    if remeshed:
+        mesh_path = dense / f"meshed-poisson-trim{FALLBACK_POISSON_TRIM}.ply"
+        command(["poisson_mesher", "--input_path", dense / "fused.ply", "--output_path", mesh_path,
+                 "--PoissonMeshing.trim", FALLBACK_POISSON_TRIM], "remesh")
+        mesh = trimesh.load(mesh_path, force="mesh", process=False)
     if not len(mesh.vertices) or not len(mesh.faces):
         raise RuntimeError("Reconstructed mesh is empty")
     if reference is not None:
@@ -153,7 +187,8 @@ def reconstruct_wall(capture, output, colmap="colmap", quality="medium", scale_m
     result = {"schema_version": "1.0", "method": "colmap_sfm_mvs_poisson",
               "image_source": str(dense / "images"), "camera_model": str(text),
               "depth_directory": str(dense / "stereo/depth_maps"),
-              "mesh_path": str(dense / "meshed-poisson.ply"), "glb_path": str(glb),
+              "mesh_path": str(mesh_path), "glb_path": str(glb),
+              "poisson_trim": FALLBACK_POISSON_TRIM if remeshed else 10,
               "registered_images": len(cameras), "capture_images": len(manifest["frames"]),
               "registered_image_names": sorted(cameras), "component_count": len(models),
               "scale_m_per_unit": scale_m_per_unit,
@@ -200,19 +235,90 @@ def scale_from_reference(depth, camera, reference):
     return distance_m / length
 
 
+# Most hold masks have stereo depths within a few percent of their median, but about one in ten
+# also covers pixels that see the wall or room far behind, mostly along the mask's border (wall C,
+# 2026-12-06: the 99th percentile reached 4x the median depth). One such pixel stretched a hold's
+# lifted extent by metres. Keep depths within this many robust standard deviations of the median,
+# or within this fraction of it, whichever is wider.
+DEPTH_OUTLIER_SIGMAS = 4.0
+DEPTH_OUTLIER_MIN_FRACTION = 0.10
+# A few masks have no consistent depth at all: their robust depth spread is a large share of the
+# depth (wall C: median 1.2%, 95th percentile 5%, 99th percentile 43%). Such a lift is noise
+# and spans many metres, so it is dropped.
+MAX_RELATIVE_DEPTH_SPREAD = 0.10
+# A hold reaches no deeper, front to back, than about its width, so depths are also kept within
+# this many mask widths of the median. Without it, holds on walls 5-10 m away, where stereo noise
+# is a few percent of the depth, were lifted 1-2 m deep.
+MAX_DEPTH_BAND_WIDTHS = 1.0
+# Extents span these quantiles of the lifted points, so a few stray points don't set them.
+EXTENT_QUANTILES = (0.02, 0.98)
+
+
+def robust_extent(points):
+    """
+    Measure the spread of points per axis between the EXTENT_QUANTILES.
+
+    Args:
+        points (np.ndarray): N x D points.
+
+    Returns:
+        np.ndarray: the D spreads.
+    """
+    low, high = np.quantile(points, EXTENT_QUANTILES, axis=0)
+    return high - low
+
+
 def lift_mask(depth, mask, camera, maximum_samples=128):
-    """Lift a mask in undistorted image coordinates through visible multiview stereo depth."""
+    """
+    Lift a mask in undistorted image coordinates through visible multiview stereo depth.
+
+    Depths far from the mask's median depth are dropped first (see DEPTH_OUTLIER_SIGMAS), and a
+    mask without consistent depth is not lifted (see MAX_RELATIVE_DEPTH_SPREAD).
+
+    Args:
+        depth (np.ndarray): the frame's depth map.
+        mask (np.ndarray): the hold mask in undistorted-image pixels.
+        camera (dict): the frame's camera from read_colmap_cameras.
+        maximum_samples (int): the most lifted points to keep as samples.
+
+    Returns:
+        dict | None: position, extent, samples, local wall normal and protrusion, or None when
+            fewer than three mask pixels have usable, consistent depth.
+    """
     depth = np.asarray(depth, dtype=float)
     resized = np.asarray(Image.fromarray(np.uint8(mask) * 255).resize(
         (depth.shape[1], depth.shape[0]), Image.Resampling.NEAREST)) > 0
     valid_depth = np.isfinite(depth) & (depth > 0)
     selected = resized & valid_depth
+    valid_count = np.count_nonzero(selected)
+    if valid_count < 3:
+        return None
+    depths = depth[selected]
+    middle = float(np.median(depths))
+    sigma = 1.4826 * float(np.median(np.abs(depths - middle)))
+    if sigma > MAX_RELATIVE_DEPTH_SPREAD * middle:
+        return None
+    rows, columns = np.nonzero(resized.any(axis=1))[0], np.nonzero(resized.any(axis=0))[0]
+    # The mask's width at its median depth, in reconstruction units.
+    width = middle * max((columns[-1] - columns[0] + 1) * camera["width"] / depth.shape[1] / camera["fx"],
+                         (rows[-1] - rows[0] + 1) * camera["height"] / depth.shape[0] / camera["fy"])
+    band = min(max(DEPTH_OUTLIER_SIGMAS * sigma, DEPTH_OUTLIER_MIN_FRACTION * middle),
+               max(MAX_DEPTH_BAND_WIDTHS * width, 0.02 * middle))
+    with np.errstate(invalid="ignore"):
+        selected &= np.abs(depth - middle) <= band
     if np.count_nonzero(selected) < 3:
         return None
 
+    # Work inside the mask's bounding box, widened by the ring's 4-pixel dilation plus one, so
+    # the results match the full image while touching far fewer pixels.
+    top, left = max(0, rows[0] - 5), max(0, columns[0] - 5)
+    bottom, right = min(depth.shape[0], rows[-1] + 6), min(depth.shape[1], columns[-1] + 6)
+    window = (slice(top, bottom), slice(left, right))
+
     def points(selection):
         y, x = np.nonzero(selection)
-        z = depth[selection]
+        y, x = y + top, x + left
+        z = depth[window][selection]
         pixels_x = (x + 0.5) * camera["width"] / depth.shape[1]
         pixels_y = (y + 0.5) * camera["height"] / depth.shape[0]
         cam = np.column_stack([(pixels_x - camera["cx"]) * z / camera["fx"],
@@ -220,9 +326,9 @@ def lift_mask(depth, mask, camera, maximum_samples=128):
         # COLMAP X_camera = R * X_world + t; row-vector inverse is (X_camera - t) * R.
         return (cam - np.asarray(camera["translation"])) @ np.asarray(camera["rotation"])
 
-    cloud = points(selected)
+    cloud = points(selected[window])
     from scipy.ndimage import binary_dilation
-    ring = binary_dilation(resized, iterations=4) & ~resized & valid_depth
+    ring = binary_dilation(resized[window], iterations=4) & ~resized[window] & valid_depth[window]
     normal, protrusion = None, None
     if np.count_nonzero(ring) >= 6:
         wall = points(ring)
@@ -236,7 +342,8 @@ def lift_mask(depth, mask, camera, maximum_samples=128):
         protrusion = max(0.0, float(np.quantile((cloud - center) @ vector, 0.95)))
     indices = np.linspace(0, len(cloud) - 1, min(len(cloud), maximum_samples), dtype=int)
     return {"position": np.median(cloud, axis=0).tolist(),
-            "extent": np.ptp(cloud, axis=0).tolist(), "samples": cloud[indices].tolist(),
+            "extent": robust_extent(cloud).tolist(), "samples": cloud[indices].tolist(),
             "wall_normal": normal, "protrusion": protrusion,
-            "depth_valid_fraction": float(np.count_nonzero(selected) / max(1, np.count_nonzero(resized))),
+            "depth_valid_fraction": float(valid_count / max(1, np.count_nonzero(resized))),
+            "depth_outlier_fraction": float(1 - np.count_nonzero(selected) / valid_count),
             "method": "colmap_masked_depth_unprojection"}
