@@ -66,14 +66,15 @@ def test_one_analysis_loads_sam3_once_for_all_frames(tmp_path, monkeypatch):
         def __init__(self, weights_path, device, weights_sha256=None):
             loads.append(weights_path)
 
-        def segment(self, source, index, output, confidence):
-            frames.append(index)
+        def segment(self, source, index, output, confidence, tile_size=0, tile_overlap=0.25):
+            frames.append((index, tile_size))
             run_inference(Path(source), Path(output), Detector(), start=index, limit=1, finalize=False)
 
     monkeypatch.setattr(segmentation, "FrameSegmenter", Segmenter)
     run = tmp_path / "run"
     segmentation.segment_capture(capture, run, reconstruction, sam_weights=weights)
-    assert len(loads) == 1 and frames == [0, 1, 2]
+    # Without a frontal photo, no 3D frame is tiled.
+    assert len(loads) == 1 and frames == [(0, 0), (1, 0), (2, 0)]
     assert len(list((run / "inference").glob("*/holds.json"))) == 3
     assert all((run / "logs" / f"sam3_{index:05d}.log").is_file() for index in range(3))
 
@@ -82,6 +83,7 @@ class ServerSegmenter:
     """A stand-in for the server's loaded model that records the frames it segments."""
 
     calls = []
+    tiles = []
 
     def __init__(self, weights, device="0", threads=4, weights_sha256=None):
         """
@@ -99,7 +101,7 @@ class ServerSegmenter:
         self.weights = Path(weights).resolve()
         self.sha256 = "server-checkpoint-digest"
 
-    def segment(self, source, index, output, confidence, prompts):
+    def segment(self, source, index, output, confidence, prompts, tile_size=0, tile_overlap=0.25):
         """
         Segment one frame with the stand-in detector, failing for frame 2 when asked to.
 
@@ -109,11 +111,14 @@ class ServerSegmenter:
             output (str): the batch directory.
             confidence (float): the score threshold.
             prompts (list[list[str]]): the text prompts.
+            tile_size (int): the tile size the analysis asked for.
+            tile_overlap (float): the tile overlap the analysis asked for.
 
         Returns:
             None
         """
         ServerSegmenter.calls.append((index, [tuple(prompt) for prompt in prompts]))
+        ServerSegmenter.tiles.append((index, tile_size, tile_overlap))
         print(f"server segmented frame {index}")
         if index == 2 and confidence > 0.9:
             raise RuntimeError("simulated CUDA failure")
@@ -141,6 +146,7 @@ def start_server(directory, weights, monkeypatch):
         None
     """
     ServerSegmenter.calls = []
+    ServerSegmenter.tiles = []
     monkeypatch.setattr(sam3_server, "FrameSegmenter", ServerSegmenter)
     threading.Thread(target=sam3_server.serve, args=(directory, weights), daemon=True).start()
     deadline = time.monotonic() + 10
@@ -173,6 +179,59 @@ def test_analyses_send_frames_to_a_running_sam3_server(tmp_path, monkeypatch):
         segmentation.segment_capture(capture, failed, reconstruction, sam_weights=weights, confidence=0.95)
     assert "simulated CUDA failure" in (failed / "logs/sam3_00002.log").read_text()
     assert (failed / "frame_batches/frame_00001/summary.json").is_file()
+
+
+def test_only_the_frontal_photo_is_tiled_and_the_server_receives_the_tile_settings(tmp_path, monkeypatch):
+    photos = tmp_path / "photos"
+    photos.mkdir()
+    for name, color in [("a.jpg", "red"), ("b.jpg", "green"), ("c.jpg", "blue")]:
+        Image.new("RGB", (20, 20), color).save(photos / name)
+    capture = tmp_path / "capture"
+    manifest = prepare_capture(photos, capture, mode="3d", frontal_photo="b.jpg")
+    frontal = next(Path(frame["path"]).name for frame in manifest["frames"] if frame.get("frontal"))
+    frontal_index = [Path(frame["path"]).name for frame in manifest["frames"]].index(frontal)
+    reconstruction = tmp_path / "reconstruction.json"
+    reconstruction.write_text(json.dumps({"image_source": manifest["image_source"]}))
+    weights = tmp_path / "sam3.pt"
+    weights.write_bytes(b"external model fixture")
+    directory = tmp_path / "sam3"
+    start_server(directory, weights, monkeypatch)
+    monkeypatch.setenv(SERVER_ENV, str(directory))
+
+    run = tmp_path / "run"
+    segmentation.segment_capture(capture, run, reconstruction, sam_weights=weights)
+    size, overlap = segmentation.FRONTAL_TILE_SIZE, segmentation.FRONTAL_TILE_OVERLAP
+    assert ServerSegmenter.tiles == [(index, size if index == frontal_index else 0, overlap) for index in range(3)]
+    settings = json.loads((run / "analysis_settings.json").read_text())
+    assert settings["sam_tiles"] == {"size": size, "overlap": overlap, "frames": [frontal]}
+
+    # A run made before tiling has no tile setting and cannot be resumed with tiles.
+    settings.pop("sam_tiles")
+    (run / "analysis_settings.json").write_text(json.dumps(settings))
+    with pytest.raises(ValueError, match="settings changed"):
+        segmentation.segment_capture(capture, run, reconstruction, sam_weights=weights)
+
+
+def test_the_photo_of_a_2d_capture_is_tiled(tmp_path, monkeypatch):
+    photo = tmp_path / "wall.jpg"
+    Image.new("RGB", (30, 20), "gray").save(photo)
+    capture = tmp_path / "capture"
+    prepare_capture(photo, capture, mode="2d")
+    weights = tmp_path / "sam3.pt"
+    weights.write_bytes(b"external model fixture")
+    calls = []
+
+    class Segmenter:
+        def __init__(self, weights_path, device, weights_sha256=None):
+            pass
+
+        def segment(self, source, index, output, confidence, tile_size=0, tile_overlap=0.25):
+            calls.append((index, tile_size, tile_overlap))
+            run_inference(Path(source), Path(output), Detector(), start=index, limit=1, finalize=False)
+
+    monkeypatch.setattr(segmentation, "FrameSegmenter", Segmenter)
+    segmentation.segment_capture(capture, tmp_path / "run", sam_weights=weights)
+    assert calls == [(0, segmentation.FRONTAL_TILE_SIZE, segmentation.FRONTAL_TILE_OVERLAP)]
 
 
 def test_a_missing_failed_or_stale_server_means_loading_sam3_locally(tmp_path, monkeypatch):

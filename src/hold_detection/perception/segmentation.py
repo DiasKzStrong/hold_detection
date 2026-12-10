@@ -17,6 +17,31 @@ class PipelinePaused(Exception):
     """The current stage can be resumed from completed frame/stage artifacts."""
 
 
+# SAM 3 shrinks every frame to 1008 px, which misses small holds in a wide frontal photo. The
+# frontal photo is where the climber picks the route, so SAM 3 also looks at it in overlapping
+# tiles: 2 x 2 tiles of 1000 px on a 1600 px photo. On wall C this found the 4 route holds that
+# the whole photo missed, for about 1.5 s more. The 3D job tiles the same photo so that the climber's
+# picks still match its boxes. Close-ups show holds large enough and are not tiled.
+FRONTAL_TILE_SIZE = 1000
+FRONTAL_TILE_OVERLAP = 0.25
+
+
+def tiled_frame_names(manifest: dict) -> list[str]:
+    """
+    Name the frames that SAM 3 also looks at in tiles: the photo of a 2D capture, or the frontal
+    photo of a 3D capture.
+
+    Args:
+        manifest (dict): the capture's capture.json.
+
+    Returns:
+        list[str]: the frames' image file names, which the reconstruction's undistorted images keep.
+    """
+    mode = manifest["settings"]["mode"]
+    return sorted(Path(frame["path"]).name for frame in manifest["frames"]
+                  if mode == "2d" or frame.get("frontal"))
+
+
 def segment_capture(capture, run, reconstruction_path=None, sam_weights=None, type_weights=None,
                     device="0", confidence=0.5, stop_file=None, type_imgsz=1024,
                     type_min_score=0.5):
@@ -58,16 +83,20 @@ def segment_capture(capture, run, reconstruction_path=None, sam_weights=None, ty
     if type_weights and not TYPE_PROPOSAL_FLOOR <= type_min_score <= 1:
         raise ValueError(f"Hold-type minimum score must be between {TYPE_PROPOSAL_FLOOR} and 1")
     server = find_server(weights, stop_file)
+    tiled = tiled_frame_names(manifest)
     settings = {"capture": manifest["settings"], "source": str(source), "confidence": confidence,
                 "sam_sha256": server.sha256 if server else sha256(weights),
                 "type_sha256": sha256(Path(type_weights)) if type_weights else None,
-                "type_imgsz": type_imgsz if type_weights else None}
+                "type_imgsz": type_imgsz if type_weights else None,
+                "sam_tiles": {"size": FRONTAL_TILE_SIZE, "overlap": FRONTAL_TILE_OVERLAP, "frames": tiled}}
     run.mkdir(parents=True, exist_ok=True)
     specification = run / "analysis_settings.json"
     if specification.exists():
         previous = json.loads(specification.read_text())
         # Runs created before this option used 1024 for every hold-type checkpoint.
         previous.setdefault("type_imgsz", 1024 if previous["type_sha256"] else None)
+        # Runs created before tiling looked at whole frames only.
+        previous.setdefault("sam_tiles", None)
         if previous != settings:
             raise ValueError("Analysis input/models/settings changed; choose another run directory")
     specification.write_text(json.dumps(settings, indent=2) + "\n")
@@ -90,10 +119,12 @@ def segment_capture(capture, run, reconstruction_path=None, sam_weights=None, ty
                 # Preserve an interrupted frame for inspection; retry it in a fresh directory.
                 batch.rename(batches / f"incomplete_{index:05d}_{time.time_ns()}")
             log = logs / f"sam3_{index:05d}.log"
+            tiles = {"tile_size": FRONTAL_TILE_SIZE if image_path.name in tiled else 0,
+                     "tile_overlap": FRONTAL_TILE_OVERLAP}
             error = None
             if server is not None:
                 try:
-                    error = server.segment(source, index, batch, confidence, log)
+                    error = server.segment(source, index, batch, confidence, log, **tiles)
                 except (OSError, EOFError) as failure:
                     print(f"SAM 3 server stopped answering ({failure}); loading SAM 3 for this analysis",
                           flush=True)
@@ -103,7 +134,7 @@ def segment_capture(capture, run, reconstruction_path=None, sam_weights=None, ty
             if server is None:
                 if local is None:
                     local = FrameSegmenter(weights, device, weights_sha256=settings["sam_sha256"])
-                error = run_logged(log, lambda: local.segment(source, index, batch, confidence))
+                error = run_logged(log, lambda: local.segment(source, index, batch, confidence, **tiles))
             if error is not None:
                 raise RuntimeError(f"SAM3 failed for {image_path.name}; inspect {log}")
         summary = json.loads(summary_path.read_text())
