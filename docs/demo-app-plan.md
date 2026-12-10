@@ -51,11 +51,12 @@ receives.
 | Offline route picker for planner tests (`route-picker`, `planner-input`, `frontal-planner-input` CLI commands) | small | **done** |
 | Bolt-tap and vertical-line fallbacks (`bolts_px`, `bolt_gaps`, `vertical_px`) | medium | optional, later; needs a re-export with the new scale or up, so likely a separate calibration job |
 | Stop merging neighbouring holds of different colours. On wall C a yellow and a green foot chip became one hold (`hold_3229e98d3e4c`, picked in both the yellow_v3 and green_v1 routes): their colours differ by 19–28, under the Lab limit of 30 in `fuse_holds`. Fix: for clearly coloured holds (chroma ≥ 15), also require a hue difference under 20°, and compare with the group's average colour instead of its first photo, so the result no longer depends on which photo comes first. Grey, black and white holds have no reliable hue and keep the Lab rule | small | planned. Don't just lower the Lab limit: one hold's photos differ by 12 typically and 25 for the worst 10% (light, exposure, chalk), so a limit of 20 would split 96 of wall C's 440 multi-view holds into duplicates, and 15 would split 163. The hue rule affects 17 holds on wall C and 1 of 179 on wall A (one hold's photos differ by 6–8° of hue; these two chips by about 25°). Same-colour neighbours still merge, because their 3D points overlap within 4 cm |
-| Calibration for scale and up direction | medium | **done**: up from the photos' gravity reading, scale from the bolt-hole grid (`DEMO_BOLT_SPACING_M=0.1524` for horizontal rows, `DEMO_DIAGONAL_BOLT_SPACING_M=0.165` for diagonal grids, set in the Dockerfile). No tape measurement; see below |
+| Calibration for scale and up direction | medium | **done**: up from the photos' gravity reading, scale from the bolt-hole grid (`DEMO_BOLT_SPACING_M=0.1694` for horizontal rows, the planner's value, `DEMO_DIAGONAL_BOLT_SPACING_M=0.165` for diagonal grids, set in the Dockerfile). No tape measurement; see below |
 | If COLMAP's default Poisson trim (10) leaves an empty mesh, re-mesh with a lower trim (7 worked) | small | **done** (2026-12-07): `reconstruct_wall` re-meshes with trim 7 when the mesh has fewer than 0.2 faces per fused point. Wall A: 96–1,250 faces → about 2 million, heights match the Polycam scan within about 15 cm. Wall C (1.9 faces per point) is not re-meshed, checked with a fresh API run |
 | Speed up scene export without changing its output: skip hold groups whose bounding box is out of reach, build each KD-tree once, and lift masks inside their bounding box (`scene/export.py`, `reconstruction/colmap.py`) | small | **done**. Wall C: 6.7 → 1.5 minutes, identical `scene.json` |
 | Move `extract_holds.py` from DeMoSearch-mesh-processing into this repository (`scene/extract_holds.py`, its tests, `docs/extract-holds.md`) | small | **done** |
 | Grip-surface features from our own reconstruction: select each hold's faces of the COLMAP mesh (no files, no Blender), then run the `extract_holds` feature code and fill `facing`, `slope_deg`, `incut_angle_deg`, `edge_depth_m`, `grip_area_m2`, `two_hands` and the wall normal (`scene/grip_features.py`) | medium | **done** (2026-12-07). Measured for holds on the mesh only; values not yet validated, see [extract-holds.md](extract-holds.md#using-it-on-this-pipelines-reconstructions) |
+| SAM 3 also looks at the frontal photo in overlapping 1000 px tiles, in 2D and as the 3D job's frontal frame, and adds the holds that only the tiles find. The whole photo's holds keep their numbers (`perception/sam3_backend.py`, `perception/segmentation.py`, `perception/sam3_server.py`; see [wall-pipeline.md](wall-pipeline.md)) | small | **done** (2026-12-08). Wall C: the whole photo missed 1 of 9 blue and 3 of 13 yellow route holds; with tiles all 22 are found. Blue goes from 119 to 199 holds and yellow from 113 to 183. SAM 3 takes about 3 s on the photo instead of 2 s |
 | Add CORS to both APIs | small | optional, later. Until then the web app proxies both APIs from its own origin, which needs no change here (see [web-app-spec.md](web-app-spec.md#architecture)) |
 
 The frontal photo must never be dropped by frame sampling. The picks reach 3D only through that
@@ -107,9 +108,11 @@ photos, wall A with 38 keyframes and 2 frontal photos):
   spacings agree within 0.6%.
 - Spacing, from aligning reconstructions with the metric Polycam scans: wall C 14.5–15.8 cm
   over three alignments (its scan has the holds cut out and aligns to only 3–4%), so the
-  expected 15.24 cm is used; wall A 16.5–16.6 cm (its raw scan aligns well). The user checked
-  every wall: there are only these two grid types. Docker sets `DEMO_BOLT_SPACING_M=0.1524` and
-  `DEMO_DIAGONAL_BOLT_SPACING_M=0.165`. No tape measurement exists.
+  expected 15.24 cm was used; wall A 16.5–16.6 cm (its raw scan aligns well). The user checked
+  every wall: there are only these two grid types. Since 2026-12-08, at the user's request, wall C
+  uses the planner's 16.94 cm, so the planner no longer rescales our scenes (it had scaled them
+  by 1.112). Docker sets `DEMO_BOLT_SPACING_M=0.1694` and `DEMO_DIAGONAL_BOLT_SPACING_M=0.165`.
+  No tape measurement exists.
 - Wall A's raw Polycam scan is tilted about 5 degrees from gravity; our gravity-levelled floor
   agrees with the scan's floor, not with its Y axis.
 - Wall A's Poisson mesh is nearly empty (the known trim problem), so its `wall_bottom_height`

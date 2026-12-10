@@ -10,11 +10,14 @@ import re
 import numpy as np
 
 from .assets import sha256
-from .geometry import Detection, nms_indices
+from .geometry import Detection, box_iou, nms_indices, tile_windows
 from .models import resolve_device
 
 SAM3_REPOSITORY = "facebook/sam3"
 SAM3_SOURCE_REVISION = "7f473cfd983d5eb43040ff608f66bff0d7bdcb53"
+# A tile's detection is the same object as an earlier one of the same label when this much of the
+# smaller of the two masks overlaps the other (a fragment of a hold, or a blob over several holds).
+SAME_OBJECT_MASK_OVERLAP = 0.5
 
 
 def doctor() -> dict:
@@ -128,6 +131,90 @@ def merge_prompt_predictions(results, iou: float, max_det: int):
     return [detections[index] for index in kept], [masks[index] for index in kept]
 
 
+def cut_by_inner_edge(bbox, window, width: int, height: int) -> bool:
+    """
+    Tell whether a box found in a tile touches one of the tile's inner edges.
+
+    Such an object is only partly inside the tile; the whole image or a neighbouring tile sees it
+    whole. Edges that are also the image's own edges do not count.
+
+    Args:
+        bbox (tuple[float, float, float, float]): the box in tile pixels.
+        window (tuple[int, int, int, int]): the tile's left, top, right and bottom in image pixels.
+        width (int): the image width.
+        height (int): the image height.
+
+    Returns:
+        bool: True when the box is cut by an inner tile edge.
+    """
+    left, top, right, bottom = window
+    x1, y1, x2, y2 = bbox
+    return ((left > 0 and x1 <= 1) or (top > 0 and y1 <= 1)
+            or (right < width and x2 >= right - left - 1)
+            or (bottom < height and y2 >= bottom - top - 1))
+
+
+def add_tile_detections(detections: list, masks: list, areas: list, window, tile_detections: list,
+                        tile_masks: list, width: int, height: int, iou: float, max_det: int) -> int:
+    """
+    Add the objects one tile found that the detections so far do not already have.
+
+    The lists are extended in place, so detections found earlier keep their order and hold
+    numbers. A tile's detection is skipped when an inner tile edge cuts it, when its box overlaps
+    an earlier box by more than `iou`, or when its mask and an earlier mask of the same label are
+    mostly the same pixels (see SAME_OBJECT_MASK_OVERLAP). A hold on a volume is kept, because the
+    labels differ.
+
+    Args:
+        detections (list[Detection]): the detections so far, in image pixels.
+        masks (list[tuple[np.ndarray, float]]): their full-image masks and scores.
+        areas (list[int]): their mask areas in pixels.
+        window (tuple[int, int, int, int]): the tile's left, top, right and bottom.
+        tile_detections (list[Detection]): the tile's detections, in tile pixels.
+        tile_masks (list[tuple[np.ndarray, float]]): their tile-sized masks and scores.
+        width (int): the image width.
+        height (int): the image height.
+        iou (float): the box overlap above which two detections are the same object.
+        max_det (int): the most detections to keep in all.
+
+    Returns:
+        int: the number of detections added.
+    """
+    left, top, right, bottom = window
+    added = 0
+    for detection, (mask, score) in zip(tile_detections, tile_masks):
+        if len(detections) >= max_det:
+            break
+        if cut_by_inner_edge(detection.bbox, window, width, height):
+            continue
+        x1, y1, x2, y2 = detection.bbox
+        bbox = (x1 + left, y1 + top, x2 + left, y2 + top)
+        # Compare masks only inside this detection's box, in whole pixels.
+        cx1, cy1 = max(0, math.floor(x1)), max(0, math.floor(y1))
+        cx2, cy2 = min(right - left, math.ceil(x2)), min(bottom - top, math.ceil(y2))
+        own = mask[cy1:cy2, cx1:cx2]
+        area = int(mask.sum())
+        duplicate = False
+        for other, (other_mask, _), other_area in zip(detections, masks, areas):
+            box_overlap = box_iou(bbox, other.bbox)
+            if box_overlap > iou:
+                duplicate = True
+            elif other.label == detection.label and box_overlap > 0:
+                shared = int((own & other_mask[top + cy1:top + cy2, left + cx1:left + cx2]).sum())
+                duplicate = shared > SAME_OBJECT_MASK_OVERLAP * max(1, min(area, other_area))
+            if duplicate:
+                break
+        if duplicate:
+            continue
+        full = np.zeros((height, width), dtype=bool)
+        full[top:bottom, left:right] = mask
+        detections.append(Detection(bbox, detection.score, detection.label, label_is_type=False))
+        masks.append((full, score))
+        areas.append(area)
+        added += 1
+    return added
+
+
 class Sam3Detector:
     method = "sam3_text_prompt"
     score_method = "concept_presence_times_instance_score"
@@ -163,13 +250,21 @@ class Sam3Detector:
         self.prompts = prompts if isinstance(prompts, list) else [("hold", prompts)]
         self._detections, self._masks = None, None
 
-    def detect(self, image, confidence=0.5, iou=0.5, max_det=500, **kwargs):
+    def _detect_window(self, image, iou: float, max_det: int):
+        """
+        Run every text prompt on one image and merge the prompts' detections.
+
+        Args:
+            image (PIL.Image.Image): the whole frame or one tile of it.
+            iou (float): the NMS box overlap.
+            max_det (int): the most detections to keep.
+
+        Returns:
+            tuple[list[Detection], list[tuple[np.ndarray, float]]]: detections in this image's
+            pixels and their aligned masks and scores.
+        """
         import torch
 
-        if kwargs.get("tile_size", 0):
-            raise ValueError("SAM 3 tiled inference is not implemented")
-        self._detections, self._masks = None, None
-        self.processor.confidence_threshold = confidence
         context = nullcontext()
         if self.device.startswith("cuda"):
             with torch.cuda.device(self.device):
@@ -184,7 +279,40 @@ class Sam3Detector:
                 results.append(decode_predictions(
                     result, *image.size, iou, max_det, label=label,
                 ))
-        self._detections, self._masks = merge_prompt_predictions(results, iou, max_det)
+        return merge_prompt_predictions(results, iou, max_det)
+
+    def detect(self, image, confidence=0.5, iou=0.5, max_det=500, tile_size=0, overlap=0.25, **kwargs):
+        """
+        Find holds and volumes in a frame with SAM 3's text prompts.
+
+        SAM 3 shrinks every image to 1008 px, so in a wide photo small holds can be missed. With a
+        tile size, SAM 3 also looks at overlapping tiles of the frame and adds the objects that
+        only the tiles found, after the whole frame's detections (see add_tile_detections).
+
+        Args:
+            image (PIL.Image.Image): the frame.
+            confidence (float): the minimum SAM 3 detection score.
+            iou (float): the box overlap above which two detections are the same object.
+            max_det (int): the most detections to keep.
+            tile_size (int): the tile edge in pixels, or 0 for the whole frame only. A frame no
+                larger than one tile is not tiled.
+            overlap (float): how much neighbouring tiles overlap, as a fraction of a tile.
+            **kwargs: other run_inference settings, such as imgsz, which SAM 3 does not use.
+
+        Returns:
+            list[Detection]: the detections; segment() returns their masks.
+        """
+        self._detections, self._masks = None, None
+        self.processor.confidence_threshold = confidence
+        detections, masks = self._detect_window(image, iou, max_det)
+        width, height = image.size
+        if tile_size and (width > tile_size or height > tile_size):
+            areas = [int(mask.sum()) for mask, _ in masks]
+            for window in tile_windows(width, height, tile_size, overlap):
+                tile_detections, tile_masks = self._detect_window(image.crop(window), iou, max_det)
+                add_tile_detections(detections, masks, areas, window, tile_detections, tile_masks,
+                                    width, height, iou, max_det)
+        self._detections, self._masks = detections, masks
         return self._detections
 
     def segment(self, image, detections):

@@ -58,7 +58,13 @@ What is written to the scene:
 
 - `facing`, `grip_area_m2`, `slope_deg`, `incut_angle_deg`, `edge_depth_m`, `two_hands`,
   `n_faces`, `surface_area_m2`, `wall_like_area_frac`, `plane_inliers`, and the module's flags.
-  `grip_measurement` records the method and the number of mesh faces.
+  `grip_measurement` records the method and the number of mesh faces. Since 2026-12-08 a measured
+  hold also gets `geometry_reliable: true`, so the planner uses these values instead of its
+  defaults; unmeasured holds stay `false`. The values are not validated (see the limits below): on
+  the 22 holds of the yellow and blue wall C routes every incut was negative (−20 to −49 degrees),
+  most edge depths exceeded the hold's protrusion, and 19 had `two_hands`. The planner's defaults
+  were worse for the demo (they treat every hold as facing up), so the user picks demo routes on
+  which the measured values work.
 - `wall_normal`, `wall_angle_deg` and `wall_kind`, when the plane fit worked. Against this module
   on the Polycam scan of wall C (10 yellow holds), the mesh plane's angle was off by about 3
   degrees on average, the masks' estimate by about 8.
@@ -71,6 +77,12 @@ Limits, as of 2026-12-07:
   201 of 234. The rest are mostly on other walls in the background, but some are at the poorly
   covered edges of the wall, where Poisson trimmed the mesh. They keep the flag
   `grip_surface_metrics_unavailable`, and the planner uses its defaults for them.
+- A hold with no wall mesh around it is skipped with the flag `no_wall_nearby`, and keeps
+  `grip_surface_metrics_unavailable`. This happens to holds on a neighbouring wall in the
+  background of a few close-ups: COLMAP sometimes rebuilds such a hold as a small island of mesh
+  without its wall. In the blue wall C job 734f33e2 (2026-12-08) one hold of 748 was such an
+  island, 2.2 m from the wall; before the skip it failed the whole job. These holds are not in the
+  frontal photo, so climbers cannot pick them.
 - The grip values disagree with the Polycam ones on the comparable holds: our slope is about 20
   degrees lower and our edge depth several centimetres larger. Neither is ground truth: the
   Polycam holds were cut by hand from a coarser scan, and the matched holds are 3 to 12 cm apart

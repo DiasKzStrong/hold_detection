@@ -1,5 +1,6 @@
 """Public wall-analysis stages with real images, depth and mesh files."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -164,6 +165,19 @@ def test_two_modes_share_schema_and_uncalibrated_3d_never_claims_meters():
     assert three_d["review"]["unmapped_hold_count"] == 1
     # Even if an RGB-D fixture is supplied, 2D export must not leak 3D measurements.
     assert two_d["holds"][0]["position_3d"] is None
+
+
+def test_2d_and_3d_hold_ids_differ_for_the_same_observation_id():
+    geometry = {"samples": [[0, 0, 2], [0.1, 0, 2], [0, 0.1, 2]],
+                "extent": [0.1, 0.1, 0], "wall_normal": [0, 0, -1], "protrusion": 0.02}
+    first = observation(geometry=geometry)
+    two_d = build_wall_scene([first], "2d")
+    three_d = build_wall_scene([first], "3d", {"units": "arbitrary"})
+    assert two_d["holds"][0]["id"] != three_d["holds"][0]["id"]
+    # 3D IDs are unchanged: the hash of the first observation's ID alone.
+    expected = "hold_" + hashlib.sha256(first["id"].encode()).hexdigest()[:12]
+    assert three_d["holds"][0]["id"] == expected
+    assert build_wall_scene([first], "2d")["holds"][0]["id"] == two_d["holds"][0]["id"]
 
 
 def test_single_view_holds_and_human_type_corrections_are_not_discarded():
@@ -333,7 +347,7 @@ def test_segmentation_reuses_completed_frame_processes_and_exports_final_scene(t
         def __init__(self, weights_path, device, weights_sha256=None):
             assert weights_path == weights.resolve() and weights_sha256 == sha256(weights)
 
-        def segment(self, source, index, output, confidence):
+        def segment(self, source, index, output, confidence, tile_size=0, tile_overlap=0.25):
             run_inference(Path(source), Path(output), Detector(), start=index, limit=1, finalize=False)
 
     monkeypatch.setattr(segmentation, "FrameSegmenter", Segmenter)

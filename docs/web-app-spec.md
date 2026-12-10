@@ -195,16 +195,18 @@ this app.
 POST /planner/plans
 Content-Type: application/json
 
-{"scene": <scene from step 3>, "budget": 100}
+{"scene": <scene from step 3>, "budget": 500}
 ```
 
+- `budget` is the number of search states the planner may expand. 500 is the planner API's default
+  and its maximum. Wall C needed up to 361 (yellow V3); with 100, yellow and blue end in `no_route`.
 - `body` is optional and defaults to the demo climber profile. A profile form can come later; its
   fields are `height_m`, `arm_span_m`, `leg_length_m`, `weight_kg` and `sex`.
 - Response `202`: `{"id", "status": "queued", "status_url": "/plans/{id}"}`. Prefix `/planner`
   when polling through the proxy.
 - Poll until `succeeded`, `no_route` or `failed`. A `429` response means the queue is full: honour
   `Retry-After`. A `422` response means the scene was rejected; show the `detail`.
-- The default planner timeout is 300 s.
+- The default planner timeout is 600 s (`PLANNER_TIMEOUT_S`).
 
 ### Step 5 · Draw the plan
 

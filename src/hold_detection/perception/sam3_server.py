@@ -47,7 +47,7 @@ class FrameSegmenter:
         self.revision = SAM3_SOURCE_REVISION
         self.detector = Sam3Detector(self.weights, list(PROMPTS), device, threads)
 
-    def segment(self, source, index, output, confidence, prompts=PROMPTS):
+    def segment(self, source, index, output, confidence, prompts=PROMPTS, tile_size=0, tile_overlap=0.25):
         """
         Segment frame `index` of `source` into a new batch directory.
 
@@ -59,6 +59,8 @@ class FrameSegmenter:
             output (Path | str): the batch directory to create; it must not exist.
             confidence (float): the minimum SAM 3 detection score.
             prompts (list[tuple[str, str]]): (label, text prompt) pairs.
+            tile_size (int): also look at overlapping tiles of this size in pixels; 0 for none.
+            tile_overlap (float): how much neighbouring tiles overlap, as a fraction of a tile.
 
         Returns:
             None
@@ -73,7 +75,8 @@ class FrameSegmenter:
             "classifier": "none", "device": self.detector.device,
         }
         run_inference(Path(source), Path(output), self.detector, None, self.detector,
-                      confidence=confidence, imgsz=1008, max_det=500, model_metadata=metadata,
+                      confidence=confidence, imgsz=1008, tile_size=tile_size, overlap=tile_overlap,
+                      max_det=500, model_metadata=metadata,
                       infer_grip_types=False, start=index, limit=1, finalize=False)
 
     def release_cache(self):
@@ -227,7 +230,9 @@ def serve(directory, weights, device="0", threads=4):
                 if request.get("op") == "segment":
                     error = run_logged(request["log"], lambda: segmenter.segment(
                         request["source"], request["index"], request["output"],
-                        request["confidence"], request["prompts"]))
+                        request["confidence"], request["prompts"],
+                        tile_size=request.get("tile_size", 0),
+                        tile_overlap=request.get("tile_overlap", 0.25)))
                     segmenter.release_cache()
                     reply = {"ok": error is None, "error": error}
                 else:
@@ -256,7 +261,7 @@ class Sam3Client:
         self.sha256 = state["sha256"]
         self.weights = Path(state["weights"])
 
-    def segment(self, source, index, output, confidence, log, prompts=PROMPTS):
+    def segment(self, source, index, output, confidence, log, prompts=PROMPTS, tile_size=0, tile_overlap=0.25):
         """
         Ask the server to segment one frame.
 
@@ -267,6 +272,8 @@ class Sam3Client:
             confidence (float): the minimum SAM 3 detection score.
             log (Path): the log file the server appends the frame's output to.
             prompts (list[tuple[str, str]]): (label, text prompt) pairs.
+            tile_size (int): also look at overlapping tiles of this size in pixels; 0 for none.
+            tile_overlap (float): how much neighbouring tiles overlap, as a fraction of a tile.
 
         Returns:
             str | None: None on success, or the server's error text.
@@ -277,7 +284,8 @@ class Sam3Client:
         with Client(str(self.directory / "socket"), "AF_UNIX", authkey=authkey) as connection:
             connection.send({"op": "segment", "source": str(source), "index": index,
                              "output": str(output), "confidence": confidence,
-                             "prompts": [list(prompt) for prompt in prompts], "log": str(log)})
+                             "prompts": [list(prompt) for prompt in prompts], "log": str(log),
+                             "tile_size": tile_size, "tile_overlap": tile_overlap})
             reply = connection.recv()
         return None if reply["ok"] else reply["error"]
 

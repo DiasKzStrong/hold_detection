@@ -11,9 +11,10 @@ import torch
 from hold_detection.perception.assets import sha256
 from hold_detection.cli import main, parser
 from hold_detection.review.gallery import asset_url, build_gallery
-from hold_detection.perception.geometry import Detection
+from hold_detection.perception.geometry import Detection, tile_windows
 from hold_detection.perception.inference import make_hold_record, run_inference
-from hold_detection.perception.sam3_backend import Sam3Detector, decode_predictions, fetch_checkpoint
+from hold_detection.perception.sam3_backend import (Sam3Detector, add_tile_detections, decode_predictions,
+                                                    fetch_checkpoint)
 
 
 def predictions():
@@ -95,6 +96,101 @@ def test_sam3_adapter_consumes_official_processor_outputs_and_rejects_stale_mask
     assert "type not inferred" not in html
     assert "scene.json" in html and "Route review" in html
     assert "route_candidate_0001" in html
+
+
+def box_mask(height, width, box):
+    """
+    A mask with one filled rectangle.
+
+    Args:
+        height (int): mask height.
+        width (int): mask width.
+        box (tuple[int, int, int, int]): left, top, right and bottom of the rectangle.
+
+    Returns:
+        np.ndarray: the boolean mask.
+    """
+    mask = np.zeros((height, width), dtype=bool)
+    mask[box[1]:box[3], box[0]:box[2]] = True
+    return mask
+
+
+def test_tiles_add_only_objects_the_whole_frame_missed():
+    width, height = 40, 30
+    hold = Detection((2, 2, 14, 12), 0.9, "hold", label_is_type=False)
+    volume = Detection((16, 2, 36, 12), 0.8, "volume", label_is_type=False)
+    detections = [hold, volume]
+    masks = [(box_mask(height, width, (2, 2, 14, 12)), 0.9), (box_mask(height, width, (16, 2, 36, 12)), 0.8)]
+    areas = [int(mask.sum()) for mask, _ in masks]
+
+    def tile(window, boxes):
+        """Tile detections and masks for boxes given in tile pixels, as (box, label) pairs."""
+        w, h = window[2] - window[0], window[3] - window[1]
+        found = [Detection(tuple(map(float, box)), 0.7, label, label_is_type=False) for box, label in boxes]
+        return found, [(box_mask(h, w, box), 0.7) for box, _ in boxes]
+
+    first = (0, 0, 30, 20)
+    found, found_masks = tile(first, [
+        ((2, 2, 14, 13), "hold"),    # the whole frame's hold again: same box
+        ((4, 4, 8, 8), "hold"),      # a piece of that hold: its mask lies inside the hold's mask
+        ((20, 4, 24, 8), "hold"),    # a small hold on the volume: new, kept
+        ((25, 15, 30, 18), "hold"),  # cut by the tile's inner right edge
+    ])
+    assert add_tile_detections(detections, masks, areas, first, found, found_masks, width, height, 0.5, 500) == 1
+    second = (20, 10, 40, 30)
+    found, found_masks = tile(second, [((10, 10, 14, 14), "hold")])  # a small hold only tiles see
+    assert add_tile_detections(detections, masks, areas, second, found, found_masks, width, height, 0.5, 500) == 1
+    third = (16, 8, 40, 30)
+    found, found_masks = tile(third, [((14, 12, 18, 16), "hold")])  # the same small hold, seen again
+    assert add_tile_detections(detections, masks, areas, third, found, found_masks, width, height, 0.5, 500) == 0
+
+    # The whole frame's detections keep their places, so their hold numbers do not change.
+    assert detections[:2] == [hold, volume]
+    assert [d.bbox for d in detections[2:]] == [(20.0, 4.0, 24.0, 8.0), (30.0, 20.0, 34.0, 24.0)]
+    assert all(mask.shape == (height, width) for mask, _ in masks)
+    assert masks[3][0][20:24, 30:34].all() and masks[3][0].sum() == 16
+    assert areas == [int(mask.sum()) for mask, _ in masks]
+    # No more than max_det detections in all.
+    found, found_masks = tile(second, [((2, 2, 6, 6), "hold")])
+    assert add_tile_detections(detections, masks, areas, second, found, found_masks, width, height, 0.5, 4) == 0
+
+
+def test_sam3_tiles_the_frame_only_when_asked():
+    windows_seen = []
+
+    class Processor:
+        def set_image(self, image):
+            windows_seen.append(image.size)
+            return {"size": image.size}
+
+        def set_text_prompt(self, prompt, state):
+            w, h = state["size"]
+            box = (30, 20, 38, 28) if (w, h) == (40, 30) else (5, 5, 9, 9)
+            mask = torch.from_numpy(box_mask(h, w, box))[None, None]
+            return {"boxes": torch.tensor([box], dtype=torch.float32), "scores": torch.tensor([0.9]), "masks": mask}
+
+    detector = Sam3Detector.__new__(Sam3Detector)
+    detector.device = "cpu"
+    detector.prompts = [("hold", "climbing hold")]
+    detector.processor = Processor()
+    image = Image.new("RGB", (40, 30))
+
+    assert [d.bbox for d in detector.detect(image)] == [(30, 20, 38, 28)]
+    assert windows_seen == [(40, 30)]
+
+    windows_seen.clear()
+    detections = detector.detect(image, confidence=0.4, tile_size=20, overlap=0.25)
+    windows = tile_windows(40, 30, 20, 0.25)
+    assert windows_seen == [(40, 30)] + [(20, 20)] * len(windows)
+    assert detector.processor.confidence_threshold == 0.4
+    # The whole frame's hold first, then each tile's small hold at its place in the frame.
+    assert detections[0].bbox == (30, 20, 38, 28)
+    assert {d.bbox for d in detections[1:]} == {(left + 5.0, top + 5.0, left + 9.0, top + 9.0)
+                                                 for left, top, _, _ in windows}
+    masks = detector.segment(image, detections)
+    assert len(masks) == len(detections) and all(mask.shape == (30, 40) for mask, _ in masks)
+    left, top = windows[-1][:2]
+    assert masks[-1][0][top + 5:top + 9, left + 5:left + 9].all() and masks[-1][0].sum() == 16
 
 
 def test_sam3_checkpoint_download_pins_resolved_commit_and_checks_official_hash(tmp_path, monkeypatch):

@@ -18,7 +18,7 @@ import numpy as np
 import trimesh
 from scipy.spatial import cKDTree
 
-from .extract_holds import Params, SceneObject, hold_features, triangle_normals_areas
+from .extract_holds import NoWallNearby, Params, SceneObject, hold_features, triangle_normals_areas
 
 # Mesh faces closer than this to a hold's lifted points belong to the hold.
 HOLD_SURFACE_DISTANCE_M = 0.015
@@ -37,8 +37,19 @@ GRIP_FIELDS = ("facing", "grip_area_m2", "slope_deg", "incut_angle_deg", "edge_d
 # 2.5 cm mean error).
 WALL_FIELDS = ("wall_normal", "wall_angle_deg", "wall_kind")
 METHOD = "extract_holds_on_reconstructed_mesh"
+# A hold measured on the mesh is marked geometry_reliable, so the planner uses its measured facing,
+# incut, edge depth and two_hands instead of its defaults. The values are not validated: on the 22
+# holds of the yellow and blue wall C routes every incut was negative and most edge depths exceeded
+# the protrusion (see docs/extract-holds.md). The planner's defaults made worse betas (a hold that
+# opens sideways treated as facing up), so for the demo the user picks routes where these work.
+MARK_MEASURED_RELIABLE = True
 # Holds are measured in this many forked worker processes at most; each takes about 0.25 s.
 MAX_WORKERS = 8
+# The flag of a hold with no wall around it to measure against. In practice this is a hold on a
+# neighbouring wall in the background of a few close-ups, which COLMAP rebuilds as a small island
+# of mesh far from the climbed wall (wall C, job 734f33e2: 56 faces, 2.2 m away). Such a hold is
+# not in the frontal photo, so no climber picks it; it keeps its estimates from the masks.
+NO_WALL_FLAG = "no_wall_nearby"
 # The shared inputs of the worker processes, set before they are forked.
 _WORK = {}
 
@@ -101,16 +112,20 @@ def measure_hold(task: tuple[int, str, bool]) -> tuple[str, dict]:
             normals are inverted.
 
     Returns:
-        tuple[str, dict]: the hold ID and its record.
+        tuple[str, dict | None]: the hold ID and its record, or None when there is no wall around
+            the hold to measure it against (see NO_WALL_FLAG).
     """
     index, hold_id, inverted = task
     work = _WORK
     part = hold_mesh(work["vertices"], work["faces"], work["faces_by_hold"][hold_id])
     normals = -work["wall_normals"] if inverted else work["wall_normals"]
     params = work["params"]
-    record = hold_features(SceneObject(hold_id, hold_id, part), work["wall_points"], normals, work["wall_areas"],
-                           work["wall_tree"], work["wall_usable"], work["wall_bottom"], work["up"], params,
-                           np.random.default_rng([params.seed, index]))
+    try:
+        record = hold_features(SceneObject(hold_id, hold_id, part), work["wall_points"], normals, work["wall_areas"],
+                               work["wall_tree"], work["wall_usable"], work["wall_bottom"], work["up"], params,
+                               np.random.default_rng([params.seed, index]))
+    except NoWallNearby:
+        return hold_id, None
     return hold_id, record
 
 
@@ -122,7 +137,7 @@ def measure_all(inverted: bool) -> dict[str, dict]:
         inverted (bool): whether to invert the wall's face normals.
 
     Returns:
-        dict[str, dict]: the records by hold ID.
+        dict[str, dict | None]: the records by hold ID; None for a hold with no wall around it.
     """
     tasks = [(index, hold_id, inverted) for index, hold_id in enumerate(_WORK["faces_by_hold"])]
     workers = min(MAX_WORKERS, len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else 1)
@@ -151,7 +166,8 @@ def measure_grip_features(mesh: trimesh.Trimesh, scene: dict, transform: np.ndar
 
     Returns:
         dict[str, dict]: extract_holds' record per hold ID, plus "faces", the number of mesh faces
-            chosen for the hold.
+            chosen for the hold. A hold with no wall around it gets {"skipped": True, "flags":
+            [NO_WALL_FLAG], "faces": n} instead of failing the whole scene.
     """
     params = params or Params()
     up = np.array([0.0, 1.0, 0.0])
@@ -186,12 +202,15 @@ def measure_grip_features(mesh: trimesh.Trimesh, scene: dict, transform: np.ndar
                  wall_tree=cKDTree(wall_points), wall_usable=wall_usable, wall_bottom=wall_bottom, up=up, params=params)
     try:
         records = measure_all(inverted=False)
+        measured = [record for record in records.values() if record is not None]
         # As in extract_holds: when most holds protrude against the face normals, the winding is inverted.
-        if sum("normal_sign_conflict" in record["flags"] for record in records.values()) > len(records) / 2:
+        if sum("normal_sign_conflict" in record["flags"] for record in measured) > len(measured) / 2:
             records = measure_all(inverted=True)
     finally:
         _WORK.clear()
     for hold_id, record in records.items():
+        if record is None:
+            records[hold_id] = record = {"skipped": True, "flags": [NO_WALL_FLAG]}
         record["faces"] = int(len(faces_by_hold[hold_id]))
     return records
 
@@ -202,7 +221,9 @@ def apply_grip_features(scene: dict, records: dict[str, dict]) -> None:
 
     Grip fields are always taken from the measurement. The wall normal, angle and kind are taken
     only when the local wall plane was fitted. The mask-based protrusion and footprint are kept.
-    extract_holds' flags join the hold's flags.
+    extract_holds' flags join the hold's flags. A measured hold is marked geometry_reliable (see
+    MARK_MEASURED_RELIABLE). A skipped hold (no wall around it) only gains the flag NO_WALL_FLAG and
+    keeps everything else.
 
     Args:
         scene (dict): the 3D scene, changed in place.
@@ -217,6 +238,10 @@ def apply_grip_features(scene: dict, records: dict[str, dict]) -> None:
         record = records.get(hold["id"])
         if record is None:
             continue
+        if record.get("skipped"):
+            # Not measured: the hold keeps its mask estimates and "grip_surface_metrics_unavailable".
+            hold["flags"] += [flag for flag in record["flags"] if flag not in hold["flags"]]
+            continue
         for key in GRIP_FIELDS:
             hold[key] = record[key]
         if "plane_fit_failed" not in record["flags"]:
@@ -226,5 +251,7 @@ def apply_grip_features(scene: dict, records: dict[str, dict]) -> None:
         hold["flags"] += [flag for flag in record["flags"] if flag not in hold["flags"] and flag != "no_color"]
         hold["grip_measurement"] = {"method": METHOD, "mesh_faces": record["faces"],
                                     "surface_distance_m": HOLD_SURFACE_DISTANCE_M}
+        if MARK_MEASURED_RELIABLE:
+            hold["geometry_reliable"] = True
     scene["limitations"] = [item for item in scene.get("limitations", []) if item != "occluded_grip_metrics_unavailable"]
     scene["limitations"].append("grip_metrics_from_reconstructed_mesh_miss_unseen_surfaces")

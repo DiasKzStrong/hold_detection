@@ -131,6 +131,18 @@ because COLMAP in the CUDA runtime aborts its GPU bundle adjustment from 50 regi
 Fewer than three overlapping views are rejected in 3D mode. More views, parallax and sharp
 images are needed for a useful reconstruction; three views are only a minimum input check.
 
+SAM 3 shrinks every frame to 1008 px, so in a wide frontal photo it can miss small holds. The
+frontal photo is where the climber picks the route, so SAM 3 also looks at it in overlapping
+tiles of 1000 px (2 × 2 tiles on a 1600 px photo, 25% overlap). The tiles' detections are added
+after the whole frame's, so the frame's own holds keep their numbers. A tile's detection is
+skipped when an inner tile edge cuts it, when its box overlaps an earlier box by more than the
+NMS overlap (0.5), or when half of the smaller mask is shared with an earlier detection of the
+same label. A hold on a volume is kept. This applies to the photo of a 2D analysis and to the
+frontal frame of a 3D analysis, so that the climber's picks still match the 3D job's boxes;
+close-ups are not tiled. `analysis_settings.json` records the tile settings as `sam_tiles`. Tiles
+also box grade tags (the "v4" labels) as holds; this does no harm, because the climber picks the
+route's holds.
+
 ## Runtime
 
 Use Python 3.12 with CUDA Torch 2.7.1 / torchvision 0.22.1, ultralytics 8.4.207, the project
@@ -248,12 +260,14 @@ its nearest neighbour for each:
 
 | Grid | Example | Option | Docker default |
 |---|---|---|---|
-| Square, horizontal rows | wall C | `--bolt-spacing-m` | `0.1524` (15.24 cm) |
+| Square, horizontal rows | wall C | `--bolt-spacing-m` | `0.1694` (16.94 cm) |
 | Diagonal, staggered rows | wall A | `--diagonal-bolt-spacing-m` | `0.165` (16.5 cm) |
 
-Both come from aligning a reconstruction with the wall's metric Polycam scan. Wall A's scan
-aligned well (16.5–16.6 cm); wall C's scan, with its holds cut out, aligned to only 3–4%
-(14.5–15.8 cm over three alignments), so 15.24 cm is the expected value inside that range. aabb_volume_m3 is an approximate
+Wall A's value comes from aligning a reconstruction with the wall's metric Polycam scan, which
+aligned well (16.5–16.6 cm). Wall C's is the planner's (`holds.bolt_grid_spacing_m.horizontal_rows`
+in DeMoSearch-planner's config), so the planner doesn't rescale our scenes; with the 15.24 cm used
+before 2026-12-08 it scaled them by 1.112. Wall C's Polycam scan, with its holds cut out, aligned
+to only 3–4% and gave 14.5–15.8 cm over three alignments. aabb_volume_m3 is an approximate
 bounding-box volume, not actual hold volume. Grip area, true volume, edge depth and hold-facing
 normal stay null. Local wall normals and protrusion are reviewable estimates from visible data.
 Occluded lips and openings leave grip fields null. `footprint_m` estimates across-wall
@@ -278,8 +292,10 @@ policy or human confirmation for a reviewed demo.
 
 A calibrated 3D export also measures each hold's grip surface on the reconstructed mesh with
 `extract_holds`' feature code: `facing`, `grip_area_m2`, `slope_deg`, `incut_angle_deg`,
-`edge_depth_m`, `two_hands`, and the wall normal and angle from a local plane fit. Holds off the
-mesh keep `grip_surface_metrics_unavailable`. See
+`edge_depth_m`, `two_hands`, and the wall normal and angle from a local plane fit, and marks
+the hold `geometry_reliable` so the planner uses them (they are not validated). Holds off the
+mesh keep `grip_surface_metrics_unavailable`; so do holds with no wall mesh around them, which
+also get `no_wall_nearby`. See
 [extract-holds.md](extract-holds.md#using-it-on-this-pipelines-reconstructions) for the method and
 its limits.
 
