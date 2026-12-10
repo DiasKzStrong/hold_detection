@@ -35,8 +35,8 @@ Without it, each job loads SAM 3 once.
 
 To get 3D results in metres, set `DEMO_BOLT_SPACING_M` to the gym's distance between neighbouring
 bolt holes on grids with horizontal rows, and `DEMO_DIAGONAL_BOLT_SPACING_M` to the same on
-diagonal grids (it defaults to the first). The Docker image sets `0.1524` and `0.165` for the test
-gym. Each 3D job then measures its scale from the wall's bolt-hole grid (see
+diagonal grids (it defaults to the first). The Docker image sets `0.1694` and `0.165` for the test
+gym; the first is the planner's value. Each 3D job then measures its scale from the wall's bolt-hole grid (see
 [wall-pipeline.md](wall-pipeline.md#metric-scale-and-review-fields)). Without them, or when no grid
 is found, 3D results stay in arbitrary units.
 
