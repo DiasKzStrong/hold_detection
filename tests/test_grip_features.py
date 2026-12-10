@@ -58,6 +58,7 @@ def test_grip_features_come_from_the_hold_faces_near_its_lifted_points():
     assert hold["protrusion_m"] == 0.03, "the protrusion from the masks is kept"
     assert "grip_surface_metrics_unavailable" not in hold["flags"] and "no_color" not in hold["flags"]
     assert hold["grip_measurement"]["mesh_faces"] == record["faces"]
+    assert hold["geometry_reliable"], "the planner uses measured grip values only from reliable holds"
     assert scene["limitations"] == ["grip_metrics_from_reconstructed_mesh_miss_unseen_surfaces"]
     assert scene["holds"][1] == {"id": "unmapped", "position": None, "observation_ids": [], "flags": []}
 
@@ -68,3 +69,37 @@ def test_ply_vertex_count_reads_the_header(tmp_path):
     assert ply_vertex_count(path) == 487675
     path.write_bytes(b"ply\nformat ascii 1.0\nend_header\n")
     assert ply_vertex_count(path) == 0
+
+
+def test_a_hold_with_no_wall_around_it_is_skipped_and_the_others_are_measured():
+    # A small box 3 m to the side of the wall, alone: a hold on a background wall that COLMAP
+    # rebuilt as an island of mesh without its wall (blue wall C job 734f33e2).
+    island = trimesh.creation.box(extents=(0.05, 0.05, 0.05)).subdivide()
+    island.apply_translation((4.0, 0.5, 0.5))
+    mesh = trimesh.util.concatenate([wall_with_hold(), island])
+    grid = np.linspace(0.1, 0.9, 9)
+    on_wall = [(0.45 + 0.1 * u, 0.47 + 0.06 * v, 0.04) for u in grid for v in grid]
+    # The island is all hold: points were lifted on every side of it.
+    on_island = island.triangles_center.tolist()
+    estimates = {"protrusion_m": 0.03, "wall_angle_deg": 17.0, "geometry_reliable": False,
+                 "flags": ["grip_surface_metrics_unavailable"]}
+    scene = {
+        "wall_bottom_height": 0.0,
+        "limitations": [],
+        "holds": [{"id": "h", "position": [0.5, 0.5, 0.04], "observation_ids": ["o"], **estimates},
+                  {"id": "island", "position": [4.0, 0.5, 0.5], "observation_ids": ["p"],
+                   **estimates, "flags": list(estimates["flags"])}],
+        "observations": [{"id": "o", "geometry": {"samples": on_wall}},
+                         {"id": "p", "geometry": {"samples": on_island}}],
+    }
+    records = measure_grip_features(mesh, scene, np.eye(4))
+    assert records["island"]["skipped"] and records["island"]["flags"] == ["no_wall_nearby"]
+    assert records["island"]["faces"] > 0
+    assert records["h"]["wall_normal"] == pytest.approx([0, 0, 1], abs=1e-3)
+
+    apply_grip_features(scene, records)
+    hold, island_hold = scene["holds"]
+    assert "grip_measurement" in hold and hold["wall_angle_deg"] == pytest.approx(0, abs=0.1)
+    assert island_hold["flags"] == ["grip_surface_metrics_unavailable", "no_wall_nearby"]
+    assert island_hold["wall_angle_deg"] == 17.0 and "grip_measurement" not in island_hold
+    assert hold["geometry_reliable"] and not island_hold["geometry_reliable"]

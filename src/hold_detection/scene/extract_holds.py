@@ -144,6 +144,10 @@ class SceneObject:
     mesh: trimesh.Trimesh
 
 
+class NoWallNearby(ValueError):
+    """Fewer than three usable wall points lie around a hold, so its local wall plane cannot be fitted."""
+
+
 @dataclass
 class Plane:
     """
@@ -632,6 +636,10 @@ def hold_features(
 
     Returns:
         dict: The hold's record in the output schema.
+
+    Raises:
+        NoWallNearby: when fewer than three usable wall points lie around the hold, even after
+            growing the search radius.
     """
     flags: list[str] = []
     vertices, faces = weld(obj.mesh, params.weld_tol)
@@ -654,6 +662,8 @@ def hold_features(
         radius *= 1.5
         if "sparse_wall" not in flags:
             flags.append("sparse_wall")
+    if len(idx) < 3:
+        raise NoWallNearby(f"{obj.name}: {len(idx)} usable wall points around the hold; a plane needs 3")
     plane = fit_local_plane(
         wall_points[idx], wall_normals[idx], wall_areas[idx], vertices, position, radius, up, params, rng
     )
