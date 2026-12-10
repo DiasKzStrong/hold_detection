@@ -146,7 +146,11 @@ def build_wall_scene(observations, mode, reconstruction=None, annotations=None, 
     groups = fuse_holds(observations, scale) if mode == "3d" else [[item] for item in observations]
     holds = []
     for group in groups:
-        identity = "hold_" + hashlib.sha256(group[0]["id"].encode()).hexdigest()[:12]
+        # A 2D job and the 3D job of the same frontal photo number their detections separately,
+        # so the same observation ID can be a different hold in each. 2D IDs also hash the mode,
+        # so they never equal a 3D ID; 3D IDs stay as they were.
+        key = group[0]["id"] if mode == "3d" else "2d:" + group[0]["id"]
+        identity = "hold_" + hashlib.sha256(key.encode()).hexdigest()[:12]
         valid = [item["geometry"] for item in group if item.get("geometry")] if mode == "3d" else []
         points = np.concatenate([item["samples"] for item in valid]) if valid else None
         position = np.median(points, axis=0) if valid else None
