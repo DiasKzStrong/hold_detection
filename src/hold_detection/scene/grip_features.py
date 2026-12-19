@@ -11,8 +11,10 @@ This needs metres and a known up direction, so it runs only on calibrated 3D sce
 
 from concurrent.futures import ProcessPoolExecutor
 import gc
+import math
 import multiprocessing
 import os
+from pathlib import Path
 
 import numpy as np
 import trimesh
@@ -39,8 +41,8 @@ WALL_FIELDS = ("wall_normal", "wall_angle_deg", "wall_kind")
 METHOD = "extract_holds_on_reconstructed_mesh"
 # A hold measured on the mesh is marked geometry_reliable, so the planner uses its measured facing,
 # incut, edge depth and two_hands instead of its defaults. The values are not validated: on the 22
-# holds of the yellow and blue wall C routes every incut was negative and most edge depths exceeded
-# the protrusion (see docs/extract-holds.md). The planner's defaults made worse betas (a hold that
+# holds of the yellow and blue wall C routes every incut was negative (now corrected for camera
+# tilt, see WALL_C_TILT_FIT) and most edge depths exceeded the protrusion (see docs/extract-holds.md). The planner's defaults made worse betas (a hold that
 # opens sideways treated as facing up), so for the demo the user picks routes where these work.
 MARK_MEASURED_RELIABLE = True
 # Holds are measured in this many forked worker processes at most; each takes about 0.25 s.
@@ -50,6 +52,15 @@ MAX_WORKERS = 8
 # of mesh far from the climbed wall (wall C, job 734f33e2: 56 faces, 2.2 m away). Such a hold is
 # not in the frontal photo, so no climber picks it; it keeps its estimates from the masks.
 NO_WALL_FLAG = "no_wall_nearby"
+# Measured incuts come out far too sloping, because the photos look up at the holds and rarely see
+# their tops, so the mesh rounds the tops off. On 3D job bfa5caf1 of wall C, over 197 measured
+# holds, incut = -37.3 - 0.0675 * tilt, where tilt is the mean upward tilt of the photos that saw
+# the hold, in degrees. The correction takes that trend out, so the average hold is flat:
+# corrected = measured - (a + b * tilt), at most INCUT_MAX_DEG. The trend is fitted again on every
+# scene with at least TILT_FIT_MIN_HOLDS measured holds; smaller scenes use the wall C fit.
+WALL_C_TILT_FIT = (-37.28, -0.0675)
+TILT_FIT_MIN_HOLDS = 30
+INCUT_MAX_DEG = 30.0
 # The shared inputs of the worker processes, set before they are forked.
 _WORK = {}
 
@@ -255,3 +266,97 @@ def apply_grip_features(scene: dict, records: dict[str, dict]) -> None:
             hold["geometry_reliable"] = True
     scene["limitations"] = [item for item in scene.get("limitations", []) if item != "occluded_grip_metrics_unavailable"]
     scene["limitations"].append("grip_metrics_from_reconstructed_mesh_miss_unseen_surfaces")
+
+
+def camera_tilt_deg(hold: dict, observations: dict, cameras: dict, up: np.ndarray) -> float | None:
+    """
+    The mean upward tilt of the photos that saw a hold: + = the phone pointed up, - = down.
+
+    Args:
+        hold (dict): a scene hold with its observation IDs.
+        observations (dict): scene observations by ID, with their source image.
+        cameras (dict): COLMAP cameras by image name, with world-to-camera "rotation".
+        up (np.ndarray): the unit up direction in reconstruction coordinates.
+
+    Returns:
+        float | None: the tilt in degrees, or None when none of the photos has a camera.
+    """
+    names = {Path(observations[observation_id]["source_image"]).name for observation_id in hold.get("observation_ids", [])
+             if (observations.get(observation_id) or {}).get("source_image")}
+    tilts = []
+    for name in names:
+        camera = cameras.get(name)
+        if camera is not None:
+            # The third row of the world-to-camera rotation is the camera's viewing direction.
+            forward = np.asarray(camera["rotation"], dtype=float)[2]
+            tilts.append(math.degrees(math.asin(float(np.clip(forward @ up, -1.0, 1.0)))))
+    return float(np.mean(tilts)) if tilts else None
+
+
+def set_incut(hold: dict, incut_deg: float) -> bool:
+    """
+    Turn a hold's facing up or down so that its incut becomes incut_deg, keeping how far it opens
+    sideways along the wall, and update slope_deg to match.
+
+    Args:
+        hold (dict): a scene hold with "facing" and "wall_normal" in the Y-up frame, changed in place.
+        incut_deg (float): the new incut: + = toward the wall, - = sloping away from it.
+
+    Returns:
+        bool: False when the wall has no horizontal direction (a flat roof), and nothing changed.
+    """
+    facing = np.asarray(hold["facing"], dtype=float)
+    out = np.asarray(hold["wall_normal"], dtype=float) * [1.0, 0.0, 1.0]
+    if np.linalg.norm(out) < 1e-6:
+        return False
+    out /= np.linalg.norm(out)
+    up_part, out_part = facing[1], float(facing @ out)
+    side = facing - out_part * out - up_part * np.array([0.0, 1.0, 0.0])
+    radius = math.hypot(up_part, out_part)
+    angle = math.radians(incut_deg)
+    new = side + radius * math.cos(angle) * np.array([0.0, 1.0, 0.0]) - radius * math.sin(angle) * out
+    new /= np.linalg.norm(new)
+    hold["facing"] = [round(float(x), 5) for x in new]
+    hold["incut_angle_deg"] = round(float(incut_deg), 2)
+    hold["slope_deg"] = round(math.degrees(math.acos(float(np.clip(new[1], -1.0, 1.0)))), 2)
+    return True
+
+
+def correct_incut_for_camera_tilt(scene: dict, cameras: dict, up: list[float] | np.ndarray) -> dict:
+    """
+    Take the camera-tilt trend out of every measured incut (see WALL_C_TILT_FIT).
+
+    Each corrected hold keeps its measured incut and its photos' tilt in "grip_measurement".
+
+    Args:
+        scene (dict): the 3D scene after apply_grip_features, changed in place.
+        cameras (dict): COLMAP cameras by image name, with world-to-camera "rotation".
+        up (list[float] | np.ndarray): the up direction in reconstruction coordinates.
+
+    Returns:
+        dict: the trend removed: "a_deg", "b" (degrees of incut per degree of tilt), "holds" (how
+            many holds it was fitted on) and "source" ("this_scene" or "wall_c_default"); also
+            stored as scene["incut_tilt_correction"].
+    """
+    up = np.asarray(up, dtype=float)
+    up /= np.linalg.norm(up)
+    observations = {observation["id"]: observation for observation in scene["observations"]}
+    tilts = {hold["id"]: camera_tilt_deg(hold, observations, cameras, up) for hold in scene["holds"]}
+    measured = [hold for hold in scene["holds"]
+                if hold.get("incut_angle_deg") is not None and tilts[hold["id"]] is not None]
+    if len(measured) >= TILT_FIT_MIN_HOLDS:
+        b, a = np.polyfit([tilts[hold["id"]] for hold in measured], [hold["incut_angle_deg"] for hold in measured], 1)
+        source = "this_scene"
+    else:
+        a, b = WALL_C_TILT_FIT
+        source = "wall_c_default"
+    for hold in measured:
+        if hold.get("facing") is None or hold.get("wall_normal") is None:
+            continue
+        incut, tilt = hold["incut_angle_deg"], tilts[hold["id"]]
+        if set_incut(hold, min(INCUT_MAX_DEG, incut - (a + b * tilt))):
+            hold.setdefault("grip_measurement", {}).update(measured_incut_angle_deg=incut,
+                                                         camera_tilt_deg=round(tilt, 2))
+    correction = {"a_deg": round(float(a), 3), "b": round(float(b), 4), "holds": len(measured), "source": source}
+    scene["incut_tilt_correction"] = correction
+    return correction

@@ -5,7 +5,8 @@ import pytest
 import trimesh
 
 from hold_detection.reconstruction.colmap import ply_vertex_count
-from hold_detection.scene.grip_features import apply_grip_features, measure_grip_features
+from hold_detection.scene.grip_features import (INCUT_MAX_DEG, WALL_C_TILT_FIT, apply_grip_features,
+                                                correct_incut_for_camera_tilt, measure_grip_features)
 
 
 def wall_with_hold() -> trimesh.Trimesh:
@@ -103,3 +104,63 @@ def test_a_hold_with_no_wall_around_it_is_skipped_and_the_others_are_measured():
     assert island_hold["flags"] == ["grip_surface_metrics_unavailable", "no_wall_nearby"]
     assert island_hold["wall_angle_deg"] == 17.0 and "grip_measurement" not in island_hold
     assert hold["geometry_reliable"] and not island_hold["geometry_reliable"]
+
+
+def tilted_scene(tilts_deg: list[float], incuts_deg: list[float]) -> tuple[dict, dict]:
+    """
+    Build a scene of holds on a vertical wall facing +z, Y up, each seen by one photo tilted
+    upward by the given angle, with the given measured incut.
+
+    Args:
+        tilts_deg (list[float]): each hold's photo tilt, + = pointing up.
+        incuts_deg (list[float]): each hold's measured incut.
+
+    Returns:
+        tuple[dict, dict]: the scene and the COLMAP cameras by image name.
+    """
+    scene = {"holds": [], "observations": []}
+    cameras = {}
+    for index, (tilt, incut) in enumerate(zip(tilts_deg, incuts_deg)):
+        t, i = np.radians(tilt), np.radians(incut)
+        # Rotation about x: the third row, the viewing direction, points up by the tilt.
+        cameras[f"frame_{index:05d}.jpg"] = {"rotation": [[1, 0, 0], [0, np.cos(t), -np.sin(t)],
+                                                          [0, np.sin(t), np.cos(t)]]}
+        scene["observations"].append({"id": f"o{index}", "source_image": f"/runs/x/frame_{index:05d}.jpg"})
+        scene["holds"].append({"id": f"h{index}", "observation_ids": [f"o{index}"], "wall_normal": [0.0, 0.0, 1.0],
+                               "facing": [0.0, float(np.cos(i)), float(-np.sin(i))], "incut_angle_deg": incut,
+                               "slope_deg": abs(incut), "grip_measurement": {"method": "test"}})
+    return scene, cameras
+
+
+def test_the_camera_tilt_trend_is_taken_out_of_measured_incuts():
+    # Every hold measures 37 degrees too sloping, a little more for photos tilted further up.
+    tilts = list(np.linspace(-5, 35, 40))
+    scene, cameras = tilted_scene(tilts, [-37.0 - 0.07 * tilt for tilt in tilts])
+    correction = correct_incut_for_camera_tilt(scene, cameras, [0.0, 1.0, 0.0])
+    assert correction["source"] == "this_scene" and correction["holds"] == 40
+    assert correction["a_deg"] == pytest.approx(-37.0, abs=1e-3) and correction["b"] == pytest.approx(-0.07, abs=1e-4)
+    for hold, tilt in zip(scene["holds"], tilts):
+        assert hold["incut_angle_deg"] == pytest.approx(0.0, abs=0.01)
+        assert hold["facing"] == pytest.approx([0.0, 1.0, 0.0], abs=1e-4)
+        assert hold["slope_deg"] == pytest.approx(0.0, abs=0.01)
+        assert hold["grip_measurement"]["measured_incut_angle_deg"] == pytest.approx(-37.0 - 0.07 * tilt)
+        assert hold["grip_measurement"]["camera_tilt_deg"] == pytest.approx(tilt, abs=0.01)
+    assert scene["incut_tilt_correction"] == correction
+
+
+def test_a_small_scene_uses_the_wall_c_fit_and_incut_is_capped():
+    scene, cameras = tilted_scene([0.0, 10.0], [20.0, -40.0])
+    # The second hold also opens a little sideways, toward +x.
+    facing = np.array([0.3, np.cos(np.radians(-40.0)), -np.sin(np.radians(-40.0))])
+    scene["holds"][1]["facing"] = (facing / np.linalg.norm(facing)).tolist()
+    scene["holds"].append({"id": "unseen", "observation_ids": [], "wall_normal": [0, 0, 1],
+                           "facing": [0, 1, 0], "incut_angle_deg": -40.0})
+    correction = correct_incut_for_camera_tilt(scene, cameras, [0.0, 1.0, 0.0])
+    a, b = WALL_C_TILT_FIT
+    assert correction["source"] == "wall_c_default" and correction["holds"] == 2
+    capped, sloping, unseen = scene["holds"]
+    assert capped["incut_angle_deg"] == INCUT_MAX_DEG
+    assert sloping["incut_angle_deg"] == pytest.approx(-40.0 - (a + b * 10.0), abs=0.01)
+    # Only the up-and-out part turns: the sideways part stays as it was.
+    assert sloping["facing"][0] == pytest.approx(0.3 / np.linalg.norm(facing), abs=1e-4)
+    assert unseen["incut_angle_deg"] == -40.0 and "grip_measurement" not in unseen
