@@ -65,6 +65,16 @@ What is written to the scene:
   most edge depths exceeded the hold's protrusion, and 19 had `two_hands`. The planner's defaults
   were worse for the demo (they treat every hold as facing up), so the user picks demo routes on
   which the measured values work.
+- Since 2026-12-10 the measured incuts are corrected for camera tilt (`correct_incut_for_camera_tilt`).
+  The photos look up at the holds and rarely see their tops, so the mesh rounds the tops off and
+  every hold comes out sloping: on 3D job bfa5caf1 of wall C (197 measured holds),
+  incut = −37.3° − 0.0675 × tilt, where tilt is the mean upward tilt of the photos that saw the
+  hold. The correction fits this trend again on each scene (at least 30 measured holds, else the
+  wall C fit) and removes it, so the average hold is flat, capped at +30°. `facing` and
+  `slope_deg` turn to match; `grip_measurement` keeps `measured_incut_angle_deg` and
+  `camera_tilt_deg`, and the scene keeps the fit in `incut_tilt_correction`. On the app's Blue V5
+  scene (3D job 25e993ec, fit −36.1° − 0.094 × tilt over 182 holds) the planner went from "no
+  feasible start position" to a 5-move beta.
 - `wall_normal`, `wall_angle_deg` and `wall_kind`, when the plane fit worked. Against this module
   on the Polycam scan of wall C (10 yellow holds), the mesh plane's angle was off by about 3
   degrees on average, the masks' estimate by about 8.
