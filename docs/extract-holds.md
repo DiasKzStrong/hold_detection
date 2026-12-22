@@ -75,6 +75,48 @@ What is written to the scene:
   `camera_tilt_deg`, and the scene keeps the fit in `incut_tilt_correction`. On the app's Blue V5
   scene (3D job 25e993ec, fit −36.1° − 0.094 × tilt over 182 holds) the planner went from "no
   feasible start position" to a 5-move beta.
+- Since 2026-12-21 (`choose_opening_directions`, uncommitted on branch `simon` when written) a
+  hold opens up unless the mesh shows strong evidence of a lip facing right, down or left. The
+  grip surface above is the part of the hold facing within 60° of up, so it can never be sideways
+  or underneath, and every undercling and sidepull came out facing up. `hold_features` now also
+  measures, for each of up, right, down and left as the climber sees them, the hold's steep area
+  facing that way along the wall (faces more than 60° from the wall normal, within 45° of the
+  direction) and, for right, down and left, a grip surface measured like the upward one.
+  - The evidence: on wall C (export of 2026-12-21, 324 measured holds) the direction a hold seems
+    to face follows where the photos stood. (L − R)/(L + R) of the steep areas against the photos'
+    pan (from the hold's left = +) gave r = 0.51, and (D − U)/(D + U) against their tilt (from
+    below = +) r = 0.55. The trend is fitted on each scene (at least 30 holds, else the wall C
+    fit) and taken out. A hold opens toward a direction when there its steep area is at least
+    10 cm², at least 3 times its steep area facing up, and its corrected asymmetry is at least
+    0.5; when several pass, the largest asymmetry wins. A hold with no upward grip surface keeps
+    its defaults.
+  - These thresholds were set on the 9 holds of Blue V5, whose directions the climber gave
+    (holds 3 and 4 underclings, 7 opening left, the rest up). They find 4 (down) and 7 (left),
+    miss 3, and keep the other 6 up; foot hold 2, which looks left-facing on the mesh, stays up
+    only because its upward area is large. Nothing else was checked against ground truth. On
+    wall C 21 of 324 measured holds open another way (5 right, 7 down, 9 left). Small holds
+    (7 × 6 cm) have 1–15 cm² of steep surface, too little to judge, so they stay up.
+  - The side and down grip surfaces come out as sloping as the upward ones (mean incut over wall C:
+    −41° right, −39° down, −39° left, against −38° up), so the scene's mean for that direction is
+    taken out, as the tilt correction does for up, capped at +30°; `grip_measurement` keeps
+    `measured_incut_angle_deg`. Their edge depths are not corrected.
+  - A hold that opens another way gets `opening_direction` and that direction's `facing`,
+    `slope_deg`, `incut_angle_deg` (toward the direction; see the planner's
+    `docs/route_format.md`), `edge_depth_m` and `grip_area_m2`; the upward values move to
+    `grip_measurement.up_surface`. Holds that open up are not changed and keep
+    `opening_direction: "unknown"`. Every measured hold gets the evidence in
+    `grip_measurement.opening_direction`, and the scene the fit in `opening_direction_fit`.
+  - A direction a person set in the annotations (`opening_direction` up, right, down or left) is
+    used as given and measured on the mesh; if no surface faces that way, the grip fields become
+    `null` with the flag `no_grip_surface_in_opening_direction`.
+- Since 2026-12-21 (`cap_edge_depth_at_protrusion`, uncommitted on branch `simon` when written)
+  the edge depth is capped at the hold's `protrusion_m`, after the opening direction is chosen. The
+  mesh rounds each hold into a blob, so the grip surface reaches from the wall to the blob's
+  front, and most measured depths exceeded the protrusion: Blue V5's small 12 × 8 cm crimp
+  measured 37 mm deep against 2.2 cm of protrusion, and the planner's A star then caught a 1.9 m
+  double dyno on it. A lip can't be deeper than the hold sticks out. A capped hold keeps
+  `measured_edge_depth_m` in `grip_measurement`, and the scene counts them in `edge_depth_cap`.
+  The cap only rules out impossible depths; depths below it are not checked.
 - `wall_normal`, `wall_angle_deg` and `wall_kind`, when the plane fit worked. Against this module
   on the Polycam scan of wall C (10 yellow holds), the mesh plane's angle was off by about 3
   degrees on average, the masks' estimate by about 8.

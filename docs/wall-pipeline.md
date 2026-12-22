@@ -295,7 +295,10 @@ A calibrated 3D export also measures each hold's grip surface on the reconstruct
 `edge_depth_m`, `two_hands`, and the wall normal and angle from a local plane fit, and marks
 the hold `geometry_reliable` so the planner uses them (they are not validated). Holds off the
 mesh keep `grip_surface_metrics_unavailable`; so do holds with no wall mesh around them, which
-also get `no_wall_nearby`. See
+also get `no_wall_nearby`. A hold opens up unless the mesh shows strong evidence of a lip facing
+right, down or left, or a person set `opening_direction`; then `facing`, `incut_angle_deg` and the
+other grip fields are measured toward that direction. The edge depth is capped at the hold's
+protrusion. See
 [extract-holds.md](extract-holds.md#using-it-on-this-pipelines-reconstructions) for the method and
 its limits.
 

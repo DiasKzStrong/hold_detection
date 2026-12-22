@@ -19,7 +19,8 @@ from ..reconstruction.colmap import (colmap_depth_path, lift_mask, read_colmap_c
                                      robust_extent)
 from ..reconstruction.orientation import estimate_up, glb_frame_transform, gravity_up, manual_up
 from .artifacts import SCENE_FILENAME, SCENE_SCHEMA_VERSION, frame_record_paths
-from .grip_features import apply_grip_features, correct_incut_for_camera_tilt, measure_grip_features
+from .grip_features import (apply_grip_features, cap_edge_depth_at_protrusion, choose_opening_directions,
+                            correct_incut_for_camera_tilt, measure_grip_features)
 
 
 BOTTOM_PERCENTILE = 0.5
@@ -509,8 +510,13 @@ def export_wall_scene(run, mode, reconstruction_path=None, annotations_path=None
                 temporary.replace(upright)
             # Grip features need metres and up; the mesh is now in the GLB frame.
             if scale is not None:
-                apply_grip_features(scene, measure_grip_features(mesh, scene, transform))
+                records = measure_grip_features(mesh, scene, transform)
+                apply_grip_features(scene, records)
                 correct_incut_for_camera_tilt(scene, cameras, up)
+                # Holds open up unless the mesh shows a lip facing another way (or a person said so).
+                choose_opening_directions(scene, records, cameras, transform)
+                # A lip cannot be deeper than the hold sticks out.
+                cap_edge_depth_at_protrusion(scene)
     for observation in scene["observations"]:
         if observation["mask_path"]:
             observation["mask_path"] = "inference/" + observation["mask_path"]

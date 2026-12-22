@@ -549,6 +549,115 @@ def wall_kind(angle_deg: float, tolerance: float) -> str:
     return "overhang" if angle_deg < 0 else "slab"
 
 
+# The directions a grip surface can open toward, as a climber facing the wall sees them.
+OPENING_DIRECTIONS = ("up", "right", "down", "left")
+# A face whose normal is more than this angle from the wall normal (and from its opposite) is
+# "steep": it stands out of the wall like the face of a lip, instead of facing the climber.
+STEEP_MIN_ANGLE_FROM_WALL_DEG = 60.0
+
+
+def opening_vector(direction: str, normal: np.ndarray, up: np.ndarray) -> np.ndarray:
+    """
+    The unit direction that a grip surface opening toward `direction` faces.
+
+    "up" and "down" follow gravity, so that "up" gives the incut extract_holds has always
+    measured. "right" and "left" are horizontal along the wall, as seen by a climber facing it.
+
+    Args:
+        direction (str): one of OPENING_DIRECTIONS.
+        normal (np.ndarray): unit wall normal into the room (3,).
+        up (np.ndarray): unit up vector (3,).
+
+    Returns:
+        np.ndarray: the unit direction (3,).
+    """
+    if direction == "up":
+        return np.asarray(up, dtype=float)
+    if direction == "down":
+        return -np.asarray(up, dtype=float)
+    horizontal, _ = wall_frame(normal, up)
+    if direction == "right":
+        return horizontal
+    if direction == "left":
+        return -horizontal
+    raise ValueError(f"unknown opening direction {direction!r}")
+
+
+def incut_toward(facing: np.ndarray, normal: np.ndarray, toward: np.ndarray, up: np.ndarray) -> float:
+    """
+    Incut of a grip surface that opens toward a direction: how far its facing turns from that
+    direction back toward the wall (+, incut) or away from it (-, sloping).
+
+    For the "up" direction this is extract_holds' incut_angle_deg.
+
+    Args:
+        facing (np.ndarray): unit grip-surface normal (3,).
+        normal (np.ndarray): unit wall normal into the room (3,).
+        toward (np.ndarray): unit opening direction, from opening_vector (3,).
+        up (np.ndarray): unit up vector (3,), used only when the wall normal is along `toward`.
+
+    Returns:
+        float: the incut in degrees.
+    """
+    out = normal - (normal @ toward) * toward
+    out = unit(out) if np.linalg.norm(out) > 1e-6 else -wall_frame(normal, up)[1]
+    return math.degrees(math.atan2(-float(facing @ out), float(facing @ toward)))
+
+
+def directional_grips(face_normals: np.ndarray, areas: np.ndarray, faces: np.ndarray, vertex_dist: np.ndarray,
+                      wall_like: np.ndarray, normal: np.ndarray, up: np.ndarray, params: Params) -> dict:
+    """
+    Measure a hold's surfaces in every opening direction, for holds that may not open upward.
+
+    Two things per direction. The steep area: faces that stand out of the wall
+    (STEEP_MIN_ANGLE_FROM_WALL_DEG) and face that way along the wall, within 45 degrees; a
+    lip facing left shows up as a large steep area to the left. The grip surface: the faces
+    within params.grip_max_angle of the direction, measured like the upward grip surface (facing,
+    incut toward the direction, edge depth, grip area).
+
+    Args:
+        face_normals (np.ndarray): unit face normals, oriented into the room (n, 3).
+        areas (np.ndarray): face areas (n,).
+        faces (np.ndarray): vertex indices of the faces (n, 3).
+        vertex_dist (np.ndarray): each vertex's distance from the wall plane (m,).
+        wall_like (np.ndarray): faces that are part of the wall, not the hold (n,).
+        normal (np.ndarray): unit wall normal into the room (3,).
+        up (np.ndarray): unit up vector (3,).
+        params (Params): thresholds (grip_max_angle, min_grip_area).
+
+    Returns:
+        dict: {"steep_area_m2": {direction: area}, "grips": {direction: grip or None}} for every
+            direction but "up", whose grip surface the caller measures. A grip is a dict of
+            "facing", "slope_deg", "incut_angle_deg", "edge_depth_m" and "grip_area_m2", or None
+            when the surface is smaller than params.min_grip_area.
+    """
+    horizontal, along = wall_frame(normal, up)
+    out_part = face_normals @ normal
+    steep = (np.abs(out_part) < math.cos(math.radians(STEEP_MIN_ANGLE_FROM_WALL_DEG))) & ~wall_like
+    side = np.degrees(np.arctan2(face_normals @ horizontal, face_normals @ along))  # 0 = up the wall, 90 = right
+    sector = np.select([np.abs(side) <= 45, (side > 45) & (side < 135), np.abs(side) >= 135], [0, 1, 2], 3)
+    steep_area = {direction: float(areas[steep & (sector == index)].sum())
+                  for index, direction in enumerate(OPENING_DIRECTIONS)}
+    grips = {}
+    for direction in OPENING_DIRECTIONS[1:]:
+        toward = opening_vector(direction, normal, up)
+        grip = (face_normals @ toward >= math.cos(math.radians(params.grip_max_angle))) & ~wall_like
+        grip_area = float(areas[grip].sum())
+        if grip_area < params.min_grip_area:
+            grips[direction] = None
+            continue
+        facing = unit((face_normals[grip] * areas[grip, None]).sum(0))
+        grip_dist = vertex_dist[np.unique(faces[grip])]
+        grips[direction] = {
+            "facing": [round(float(x), 5) for x in facing],
+            "slope_deg": round(math.degrees(math.acos(float(np.clip(facing @ up, -1, 1)))), 2),
+            "incut_angle_deg": round(incut_toward(facing, normal, toward, up), 2),
+            "edge_depth_m": round(float(grip_dist.max() - grip_dist.min()), 4),
+            "grip_area_m2": round(grip_area, 6),
+        }
+    return {"steep_area_m2": {direction: round(area, 6) for direction, area in steep_area.items()}, "grips": grips}
+
+
 # ---------------------------------------------------------------------------
 # Colors and names
 # ---------------------------------------------------------------------------
@@ -618,9 +727,14 @@ def hold_features(
     up: np.ndarray,
     params: Params,
     rng: np.random.Generator,
+    directional: bool = False,
 ) -> dict:
     """
     Compute all features of one hold relative to its local wall plane.
+
+    The grip surface is the part of the hold that faces up (within params.grip_max_angle). With
+    directional, the record also measures the hold's surfaces in the other opening directions
+    (see directional_grips), under the key "directional".
 
     Args:
         obj (SceneObject): The hold.
@@ -633,6 +747,7 @@ def hold_features(
         up (np.ndarray): Unit up vector (3,).
         params (Params): Thresholds.
         rng (np.random.Generator): Random generator for RANSAC.
+        directional (bool): also measure the surfaces facing right, down and left.
 
     Returns:
         dict: The hold's record in the output schema.
@@ -705,6 +820,8 @@ def hold_features(
         edge_depth = float(grip_dist.max() - grip_dist.min())
     else:
         flags.append("no_grip_surface")
+    directions = (directional_grips(face_normals, areas, faces, vertex_dist, wall_like, n, up, params)
+                  if directional else None)
 
     angle = wall_angle(n, up)
     color = mean_color(obj.mesh, triangle_normals_areas(obj.mesh.vertices, obj.mesh.faces)[1])
@@ -737,7 +854,7 @@ def hold_features(
         """
         return None if x is None else round(float(x), digits)
 
-    return {
+    record = {
         "id": obj.name,
         "position": vec(position),
         "height_m": num(position @ up - wall_bottom, 4),
@@ -761,6 +878,9 @@ def hold_features(
         "wall_like_area_frac": num(flat_frac, 3),
         "plane_inliers": plane.n_inliers,
     }
+    if directions is not None:
+        record["directional"] = directions
+    return record
 
 
 # ---------------------------------------------------------------------------
