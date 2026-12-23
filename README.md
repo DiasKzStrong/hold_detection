@@ -10,6 +10,89 @@ types, and measured hold colors. Both export `scene.json` for the downstream gra
 Select a GPU runtime, set `MODE` and the input paths, and provide ready checkpoints.
 See [the module map, CLI, and SLURM instructions](docs/wall-pipeline.md).
 
+## How to run the wall API
+
+DeMoSearch has three parts, each in its own repository:
+
+| Part | Repository | Address | Needs |
+|---|---|---|---|
+| 3D reconstruction and hold detection (the wall API) | [hold_detection](https://github.com/DiasKzStrong/hold_detection) | `http://127.0.0.1:8000` | NVIDIA GPU, Docker |
+| Planner | [DeMoSearch-planner](https://github.com/NarezIn/DeMoSearch-planner) | `http://127.0.0.1:8001` | CPU, Python 3.11 or newer |
+| Web app | [demosearchapp](https://github.com/m1dev/demosearchapp) | `http://localhost:5173` | Node 20.19+ or 22.12+ |
+
+Needs an NVIDIA GPU and Docker: on Windows, Docker Desktop with the WSL2 backend; on Linux, Docker
+with the NVIDIA Container Toolkit. We ran it on a laptop RTX 4060 with 8 GB.
+
+1. Get the code:
+
+   ```bash
+   git clone https://github.com/DiasKzStrong/hold_detection.git
+   cd hold_detection
+   ```
+
+2. Get the SAM 3 checkpoint. It is gated: request access at
+   <https://huggingface.co/facebook/sam3>, download `sam3.pt`, and save it as `models/sam3.pt`.
+   Optional: save a trained hold-type detector as `models/yolo_hold_cls.pt` (see
+   [YOLO26m training](#yolo26m-training)). Without it, the API still runs, but gives no hold types.
+3. Create a file named `.env` in the repository root with one line. Choose any token, and use the
+   same one as `DEMO_API_TOKEN` in the app's `.env.local`:
+
+   ```text
+   DEMO_API_TOKEN=choose-a-token
+   ```
+
+4. Build and start it. The first build downloads several GB:
+
+   ```bash
+   docker compose up --build -d
+   docker compose logs -f api        # wait for "Live GPU ready"; Ctrl+C stops only the log
+   ```
+
+5. Open <http://127.0.0.1:8000/healthz> to check that it is running. You can try requests at
+   <http://127.0.0.1:8000/docs> with the token, or start the planner and the app next.
+
+### Example: wall C and Blue V5
+
+With the API running, this finds the holds on the photo of our Blue V5 route, then reconstructs its
+wall in 3D. Download `demo_inputs/wallC_raw_data/` from
+[Google Drive](https://drive.google.com/drive/folders/1PP_QdRUEPK0zoLALmLHmdHpjyGnwLQiK?usp=drive_link) and
+put it at the same path in this repository. The commands need Python 3.10 or newer and Bash (Git
+Bash on Windows).
+
+1. **2D: find the holds on the frontal photo** (about half a minute once SAM 3 is loaded, which
+   takes about 80 s after the start). The command prints the job's ID and saves the photo and
+   `scene.json`, the list of holds, in `runs/example_2d/`.
+
+   ```bash
+   export DEMO_API_TOKEN=choose-a-token      # the token from .env
+   python scripts/smoke_laptop_demo.py 2d demo_inputs/wallC_raw_data/frontal_images/blue_v5.HEIC --output runs/example_2d
+   ```
+
+2. **3D: reconstruct the wall** from the close-ups and that photo (6 to 7 minutes on our laptop).
+   The answer has the new job's `id`.
+
+   ```bash
+   ID_2D=paste-the-2d-job-id
+   photos=(); for f in demo_inputs/wallC_raw_data/*.jpg; do photos+=(-F "photos=@$f"); done
+   curl -H "Authorization: Bearer $DEMO_API_TOKEN" -F mode=3d -F frontal_analysis_id=$ID_2D \
+     "${photos[@]}" http://127.0.0.1:8000/api/v1/analyses
+   ```
+
+3. **Get the result.** Repeat the first command until `status` is `succeeded`, then download the
+   wall, which any GLB viewer can open.
+
+   ```bash
+   ID_3D=paste-the-3d-job-id
+   curl -s -H "Authorization: Bearer $DEMO_API_TOKEN" http://127.0.0.1:8000/api/v1/analyses/$ID_3D | head -c 300
+   curl -H "Authorization: Bearer $DEMO_API_TOKEN" -o runs/example_wall.glb http://127.0.0.1:8000/api/v1/analyses/$ID_3D/wall.glb
+   ```
+
+To pick the route's holds and plan it, use the web app: its README continues this example. The other
+walls and routes are in the same Drive folder, and our finished results are in its `runs/` folder.
+
+Stop the API with `docker compose down`; the results stay in the `demo-runs` Docker volume. More detail:
+[the Docker demo guide](docs/docker-demo.md).
+
 ## Mobile demo API
 
 For the NVIDIA laptop demo, see [start the live API with Docker Compose](docs/docker-demo.md).
